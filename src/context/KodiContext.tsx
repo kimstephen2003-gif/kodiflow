@@ -2172,34 +2172,53 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         const userId = user.id
 
         void (async () => {
-          const { error } = await client.from('units').insert(
-            created.map((unit) => ({
-              id: unit.id,
-              user_id: userId,
-              property_id: propertyId,
-              unit_number: unit.unitNumber,
-              floor: unit.floor,
-              type: unit.type,
-              rent_amount: unit.rentAmount,
-              status: unit.status,
-              tenant_name: unit.tenantName,
-              tenant_phone: unit.tenantPhone,
-              move_in_date: unit.moveInDate,
-              deposit_amount: unit.depositAmount,
-              water_meter_previous: unit.waterMeterPrevious,
-              water_meter_current: unit.waterMeterCurrent,
-              electricity_meter_previous: unit.electricityMeterPrevious,
-              electricity_meter_current: unit.electricityMeterCurrent,
-              meter_photo_verified: unit.meterPhotoVerified,
-              meter_reading_at: unit.meterReadingAt,
-              amount_paid: 0,
-              arrears: unit.arrears,
-            })),
-          )
+          const { data, error } = await client
+            .from('units')
+            .insert(
+              created.map((unit) => ({
+                id: unit.id,
+                user_id: userId,
+                property_id: propertyId,
+                unit_number: unit.unitNumber,
+                floor: unit.floor,
+                type: unit.type,
+                rent_amount: unit.rentAmount,
+                status: unit.status,
+                tenant_name: unit.tenantName,
+                tenant_phone: unit.tenantPhone,
+                move_in_date: unit.moveInDate,
+                deposit_amount: unit.depositAmount,
+                water_meter_previous: unit.waterMeterPrevious,
+                water_meter_current: unit.waterMeterCurrent,
+                electricity_meter_previous: unit.electricityMeterPrevious,
+                electricity_meter_current: unit.electricityMeterCurrent,
+                meter_photo_verified: unit.meterPhotoVerified,
+                meter_reading_at: unit.meterReadingAt,
+                amount_paid: 0,
+              })),
+            )
+            .select()
 
           if (error) {
             setWorkspaces(previousWorkspaces)
             setSyncError(`Bulk units could not be saved: ${error.message}`)
+            return
+          }
+
+          const savedUnits = new Map<string, Unit>(
+            ((data ?? []) as UnitRow[]).map((row): [string, Unit] => [
+              row.id,
+              rowToUnit(row),
+            ]),
+          )
+
+          if (savedUnits.size > 0) {
+            setWorkspaces((current) =>
+              updateProperty(current, propertyId, (property) => ({
+                ...property,
+                units: property.units.map((unit) => savedUnits.get(unit.id) ?? unit),
+              })),
+            )
           }
         })()
       }
