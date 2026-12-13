@@ -2083,9 +2083,16 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         throw new Error('Add a building before adding units.')
       }
 
-      const blockPrefix = input.blockPrefix.trim().toUpperCase()
+      const blockPrefixes = [
+        ...new Set(
+          input.blockPrefix
+            .split(',')
+            .map((prefix) => prefix.trim().toUpperCase())
+            .filter(Boolean),
+        ),
+      ]
 
-      if (!blockPrefix) {
+      if (blockPrefixes.length === 0) {
         throw new Error('Block / floor prefix is required.')
       }
 
@@ -2098,7 +2105,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         throw new Error('Enter a valid number range (end must be at least the start).')
       }
 
-      if (input.endNumber - input.startNumber + 1 > 200) {
+      if ((input.endNumber - input.startNumber + 1) * blockPrefixes.length > 200) {
         throw new Error('Create at most 200 units at a time.')
       }
 
@@ -2117,34 +2124,39 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       const created: Unit[] = []
       const skipped: string[] = []
 
-      for (let index = input.startNumber; index <= input.endNumber; index += 1) {
-        const unitNumber = `${blockPrefix}${index}`
+      for (const blockPrefix of blockPrefixes) {
+        for (let index = input.startNumber; index <= input.endNumber; index += 1) {
+          const unitNumber = `${blockPrefix}${index}`
 
-        if (existingNumbers.has(unitNumber) || pendingNumbers.has(unitNumber)) {
-          skipped.push(unitNumber)
-          continue
+          if (existingNumbers.has(unitNumber) || pendingNumbers.has(unitNumber)) {
+            skipped.push(unitNumber)
+            continue
+          }
+
+          pendingNumbers.add(unitNumber)
+          created.push({
+            id: createId('unit'),
+            unitNumber,
+            floor:
+              input.floor !== undefined && Number.isFinite(input.floor)
+                ? input.floor
+                : deriveFloor(unitNumber),
+            type: input.type?.trim() || 'Bedsitter',
+            rentAmount: Math.round(input.rentAmount * 100) / 100,
+            status: 'vacant',
+            tenantName: null,
+            tenantPhone: null,
+            moveInDate: null,
+            depositAmount: 0,
+            waterMeterPrevious: 0,
+            waterMeterCurrent: 0,
+            electricityMeterPrevious: 0,
+            electricityMeterCurrent: 0,
+            meterPhotoVerified: false,
+            meterReadingAt: null,
+            arrears: 0,
+          })
         }
-
-        pendingNumbers.add(unitNumber)
-        created.push({
-          id: createId('unit'),
-          unitNumber,
-          floor: deriveFloor(unitNumber),
-          type: input.type?.trim() || 'Bedsitter',
-          rentAmount: Math.round(input.rentAmount * 100) / 100,
-          status: 'vacant',
-          tenantName: null,
-          tenantPhone: null,
-          moveInDate: null,
-          depositAmount: 0,
-          waterMeterPrevious: 0,
-          waterMeterCurrent: 0,
-          electricityMeterPrevious: 0,
-          electricityMeterCurrent: 0,
-          meterPhotoVerified: false,
-          meterReadingAt: null,
-          arrears: 0,
-        })
       }
 
       if (created.length === 0) {

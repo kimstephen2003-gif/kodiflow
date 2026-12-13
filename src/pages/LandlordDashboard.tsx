@@ -772,6 +772,39 @@ function modalInputClass(hasError = false): string {
   }`
 }
 
+const floorLabelSuggestions = [
+  'Ground Floor',
+  'First Floor',
+  'Second Floor',
+  'Third Floor',
+  'Fourth Floor',
+]
+
+const unitTypeOptions = ['Bedsitter', '1 Bedroom', '2 Bedroom', '3 Bedroom', 'Shop']
+
+function parseFloorLabel(value: string): number | null {
+  const normalized = value.trim().toLowerCase()
+
+  if (!normalized) {
+    return null
+  }
+
+  const namedIndex = floorLabelSuggestions.findIndex(
+    (label) => label.toLowerCase() === normalized,
+  )
+
+  if (namedIndex >= 0) {
+    return namedIndex
+  }
+
+  const numeric = Number.parseInt(normalized, 10)
+  return Number.isFinite(numeric) && numeric >= 0 ? numeric : null
+}
+
+function floorDisplayLabel(floor: number): string {
+  return floorLabelSuggestions[floor] ?? `Floor ${floor}`
+}
+
 interface ModalShellProps {
   titleId: string
   kicker: string
@@ -845,6 +878,8 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
   const [blockPrefix, setBlockPrefix] = useState('A')
   const [startNumber, setStartNumber] = useState('1')
   const [endNumber, setEndNumber] = useState('10')
+  const [floorLabel, setFloorLabel] = useState('Second Floor')
+  const [unitType, setUnitType] = useState('Bedsitter')
   const [rentAmount, setRentAmount] = useState('6500')
   const [garbageFee, setGarbageFee] = useState(String(activeProperty.garbageFeeMonthly || 300))
   const [billingMode, setBillingMode] = useState<'metered' | 'flat'>('metered')
@@ -855,25 +890,35 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
   const start = Number.parseInt(startNumber, 10)
   const end = Number.parseInt(endNumber, 10)
   const rent = Number(rentAmount)
+  const parsedFloor = parseFloorLabel(floorLabel)
   const validRange =
     Number.isFinite(start) && Number.isFinite(end) && start >= 1 && end >= start
-  const count = validRange ? end - start + 1 : 0
-  const existing = new Set(
+  const prefixes = [
+    ...new Set(
+      blockPrefix
+        .split(',')
+        .map((prefix) => prefix.trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  ]
+  const count = validRange ? (end - start + 1) * prefixes.length : 0
+  const taken = new Set(
     activeProperty.units.map((unit) => unit.unitNumber.toUpperCase()),
   )
   const previewCodes: string[] = []
   let duplicates = 0
 
-  if (validRange && blockPrefix.trim()) {
-    const prefix = blockPrefix.trim().toUpperCase()
+  if (validRange && prefixes.length > 0) {
+    for (const prefix of prefixes) {
+      for (let index = start; index <= end; index += 1) {
+        const code = `${prefix}${index}`
 
-    for (let index = start; index <= end; index += 1) {
-      const code = `${prefix}${index}`
-
-      if (existing.has(code)) {
-        duplicates += 1
-      } else {
-        previewCodes.push(code)
+        if (taken.has(code)) {
+          duplicates += 1
+        } else {
+          taken.add(code)
+          previewCodes.push(code)
+        }
       }
     }
   }
@@ -889,6 +934,8 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
         blockPrefix,
         startNumber: start,
         endNumber: end,
+        floor: parsedFloor ?? undefined,
+        type: unitType,
         rentAmount: rent,
         garbageFeeMonthly: Number(garbageFee) || 0,
         billingMode,
@@ -923,10 +970,13 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
               id="bulk-prefix"
               value={blockPrefix}
               onChange={(event) => setBlockPrefix(event.target.value)}
-              placeholder="e.g. A, B, G"
+              placeholder="e.g. F2- or C"
               autoFocus
               className={`${modalInputClass()} font-mono uppercase`}
             />
+            <p className="mt-xs text-caption text-text-muted">
+              Single prefix like F2- or C. Comma-separate for multiple blocks: 2A, 2B.
+            </p>
           </div>
           <div>
             <label htmlFor="bulk-start" className="text-caption text-text-muted">
@@ -951,6 +1001,49 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
               inputMode="numeric"
               className={`${modalInputClass()} font-mono tabular-nums`}
             />
+          </div>
+        </div>
+
+        <div className="grid gap-md sm:grid-cols-2">
+          <div>
+            <label htmlFor="bulk-floor" className="text-caption text-text-muted">
+              Floor Label
+            </label>
+            <input
+              id="bulk-floor"
+              value={floorLabel}
+              onChange={(event) => setFloorLabel(event.target.value)}
+              list="bulk-floor-options"
+              placeholder="e.g. Ground Floor"
+              className={modalInputClass()}
+            />
+            <datalist id="bulk-floor-options">
+              {floorLabelSuggestions.map((option) => (
+                <option key={option} value={option} />
+              ))}
+            </datalist>
+            <p className="mt-xs text-caption text-text-muted">
+              {parsedFloor !== null
+                ? `Saved as floor ${parsedFloor}.`
+                : 'Unrecognised label: floor is derived from the unit code.'}
+            </p>
+          </div>
+          <div>
+            <label htmlFor="bulk-type" className="text-caption text-text-muted">
+              Unit Type
+            </label>
+            <select
+              id="bulk-type"
+              value={unitType}
+              onChange={(event) => setUnitType(event.target.value)}
+              className={modalInputClass()}
+            >
+              {unitTypeOptions.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -1040,14 +1133,16 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
               : 'border-border bg-background text-text-muted'
           }`}
         >
-          {validRange && blockPrefix.trim() ? (
+          {validRange && prefixes.length > 0 ? (
             previewCodes.length > 0 ? (
               <p className="text-label">
-                Creates {count - duplicates} vacant {count - duplicates === 1 ? 'unit' : 'units'}:{' '}
+                Creates {previewCodes.length} vacant{' '}
+                {previewCodes.length === 1 ? 'unit' : 'units'}:{' '}
                 <span className="font-mono">
                   {firstCode} – {lastCode}
                 </span>{' '}
-                at {formatKes(Number.isFinite(rent) ? rent : 0)}/mo
+                at {formatKes(Number.isFinite(rent) ? rent : 0)}/mo · {unitType}
+                {parsedFloor !== null ? ` · ${floorDisplayLabel(parsedFloor)}` : ''}
                 {duplicates > 0 ? ` · skips ${duplicates} existing` : ''}
               </p>
             ) : (
@@ -1079,7 +1174,7 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
             className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
           >
             <Plus className="size-4" aria-hidden="true" />
-            Create {validRange ? count - duplicates : 0} Units
+            Create {previewCodes.length} Units
           </Button>
         </div>
       </div>
@@ -1287,6 +1382,7 @@ export function LandlordDashboard() {
     payments,
     expenses,
     deleteExpense,
+    deleteUnit,
     inspectUnitId,
     clearInspectUnit,
     selectProperty,
@@ -1795,7 +1891,7 @@ export function LandlordDashboard() {
                           <td className="px-lg py-md">
                             <p className="text-label text-text">{unit.unitNumber}</p>
                             <p className="text-caption text-text-muted">
-                              {unit.type} · Floor {unit.floor}
+                              {unit.type} · {floorDisplayLabel(unit.floor)}
                             </p>
                           </td>
                           <td className="px-lg py-md">
@@ -1851,7 +1947,17 @@ export function LandlordDashboard() {
                             </span>
                           </td>
                           <td className="px-lg py-md">
-                            <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                            <div className="flex flex-wrap items-center gap-xs">
+                              <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                              {isOccupied ? null : (
+                                <ConfirmDeleteButton
+                                  onConfirm={() => deleteUnit(unit.id)}
+                                  label="Delete"
+                                  confirmLabel="Confirm?"
+                                  ariaLabel={`Delete unit ${unit.unitNumber}`}
+                                />
+                              )}
+                            </div>
                           </td>
                         </tr>
                       )
