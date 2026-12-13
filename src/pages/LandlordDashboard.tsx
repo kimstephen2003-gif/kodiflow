@@ -1,4 +1,10 @@
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  useMemo,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   ArrowUpRight,
@@ -611,25 +617,6 @@ function ArrearsBreakdownCard({
   const topUnpaid = [...unpaidBillings]
     .sort((a, b) => b.balanceDue - a.balanceDue)
     .slice(0, 4)
-  const subMetered = metrics.waterRevenue + metrics.tenantElecBilled
-  const utilityRecovery =
-    metrics.bulkKplcPaid > 0 ? Math.round((subMetered / metrics.bulkKplcPaid) * 100) : 0
-  const utilityTone: BadgeTone =
-    metrics.bulkKplcPaid === 0
-      ? 'neutral'
-      : utilityRecovery >= 100
-        ? 'success'
-        : utilityRecovery >= 80
-          ? 'warning'
-          : 'danger'
-  const utilityBarClass =
-    utilityTone === 'success'
-      ? 'bg-success'
-      : utilityTone === 'warning'
-        ? 'bg-warning'
-        : utilityTone === 'danger'
-          ? 'bg-danger'
-          : 'bg-border'
   const utilityExpenses = expenses.filter(
     (expense) => expense.propertyId === activeProperty.id && expense.category === 'utilities',
   )
@@ -639,26 +626,51 @@ function ArrearsBreakdownCard({
   const kplcBulkLogged = utilityExpenses
     .filter((expense) => !/water|borehole/i.test(expense.description))
     .reduce((sum, expense) => sum + expense.amount, 0)
-  const waterRecovery =
-    waterBulkLogged > 0 ? Math.round((metrics.waterRevenue / waterBulkLogged) * 100) : 0
-  const kplcRecovery =
-    kplcBulkLogged > 0 ? Math.round((metrics.tenantElecBilled / kplcBulkLogged) * 100) : 0
-  const waterTone: BadgeTone =
-    waterBulkLogged === 0
-      ? 'neutral'
-      : waterRecovery >= 100
-        ? 'success'
-        : waterRecovery >= 80
-          ? 'warning'
-          : 'danger'
-  const kplcTone: BadgeTone =
-    kplcBulkLogged === 0
-      ? 'neutral'
-      : kplcRecovery >= 100
-        ? 'success'
-        : kplcRecovery >= 80
-          ? 'warning'
-          : 'danger'
+  const waterVariance = metrics.waterRevenue - waterBulkLogged
+  const kplcVariance = metrics.tenantElecBilled - kplcBulkLogged
+  const waterProgress =
+    waterBulkLogged > 0
+      ? Math.min(100, Math.round((metrics.waterRevenue / waterBulkLogged) * 100))
+      : 0
+  const kplcProgress =
+    kplcBulkLogged > 0
+      ? Math.min(100, Math.round((metrics.tenantElecBilled / kplcBulkLogged) * 100))
+      : 0
+  const inkStyle: CSSProperties = { color: 'var(--color-ink, #1C1917)' }
+  const surplusBadgeStyle: CSSProperties = {
+    borderColor: '#2E6F40',
+    backgroundColor: '#E8F3EC',
+    color: '#2E6F40',
+  }
+  const shortfallBadgeStyle: CSSProperties = {
+    borderColor: '#B83A3A',
+    backgroundColor: '#FBEAEA',
+    color: '#B83A3A',
+  }
+  const neutralBadgeStyle: CSSProperties = {
+    borderColor: '#E7E2DA',
+    backgroundColor: '#EFECE6',
+    color: 'var(--color-ink, #1C1917)',
+  }
+
+  function varianceBadge(
+    variance: number,
+    bulk: number,
+  ): { label: string; style: CSSProperties } {
+    if (bulk === 0) {
+      return {
+        label: variance > 0 ? `${formatKes(variance)} billed · no bulk bill` : 'No bulk bill',
+        style: neutralBadgeStyle,
+      }
+    }
+
+    return variance >= 0
+      ? { label: `+${formatKes(variance)} surplus`, style: surplusBadgeStyle }
+      : { label: `${formatKes(Math.abs(variance))} unrecovered`, style: shortfallBadgeStyle }
+  }
+
+  const waterBadge = varianceBadge(waterVariance, waterBulkLogged)
+  const kplcBadge = varianceBadge(kplcVariance, kplcBulkLogged)
 
   return (
     <section
@@ -732,61 +744,114 @@ function ArrearsBreakdownCard({
         </div>
 
         <div>
-          <div className="flex flex-wrap items-center justify-between gap-sm">
-            <p className="text-label text-text">Utility recovery spread</p>
-            <StatusBadge tone={utilityTone}>{utilityRecovery}% recovered</StatusBadge>
-          </div>
-          <div className="mt-sm h-2 overflow-hidden rounded-full bg-surface-subtle">
-            <div
-              className={`h-full rounded-full ${utilityBarClass}`}
-              style={{ width: `${Math.min(100, Math.max(0, utilityRecovery))}%` }}
-            />
-          </div>
-
-          <div className="mt-md space-y-md">
-            <div className="rounded-md border border-border bg-background p-sm">
-              <div className="flex flex-wrap items-center justify-between gap-sm">
-                <p className="text-label text-text">Water Recovery</p>
-                <StatusBadge tone={waterTone}>
-                  {waterBulkLogged > 0 ? `${waterRecovery}%` : 'No bulk bill'}
-                </StatusBadge>
-              </div>
-              <dl className="mt-xs space-y-xs">
-                <div className="flex items-center justify-between gap-sm">
-                  <dt className="text-caption text-text-muted">Billed to tenants</dt>
-                  <dd className="text-amount text-text">{formatKes(metrics.waterRevenue)}</dd>
-                </div>
-                <div className="flex items-center justify-between gap-sm">
-                  <dt className="text-caption text-text-muted">Bulk water expenses logged</dt>
-                  <dd className="text-amount text-text">{formatKes(waterBulkLogged)}</dd>
-                </div>
-              </dl>
-            </div>
-
-            <div className="rounded-md border border-border bg-background p-sm">
-              <div className="flex flex-wrap items-center justify-between gap-sm">
-                <p className="text-label text-text">KPLC / Electricity Recovery</p>
-                <StatusBadge tone={kplcTone}>
-                  {kplcBulkLogged > 0 ? `${kplcRecovery}%` : 'No bulk bill'}
-                </StatusBadge>
-              </div>
-              <dl className="mt-xs space-y-xs">
-                <div className="flex items-center justify-between gap-sm">
-                  <dt className="text-caption text-text-muted">Billed to tenants</dt>
-                  <dd className="text-amount text-text">{formatKes(metrics.tenantElecBilled)}</dd>
-                </div>
-                <div className="flex items-center justify-between gap-sm">
-                  <dt className="text-caption text-text-muted">Bulk KPLC expenses logged</dt>
-                  <dd className="text-amount text-text">{formatKes(kplcBulkLogged)}</dd>
-                </div>
-              </dl>
-            </div>
-          </div>
-
-          <p className="mt-md rounded-sm bg-background p-sm text-caption text-text-muted">
+          <p className="rounded-sm bg-background p-sm text-caption" style={inkStyle}>
             Compares sub-metered water and KPLC charges billed to tenants against bulk utility
             bills logged for this building.
           </p>
+
+          <div className="mt-md space-y-md">
+            <div
+              className="rounded-md border p-sm"
+              style={{ borderColor: '#E7E2DA', backgroundColor: '#FFFFFF' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-sm">
+                <p className="text-label" style={inkStyle}>
+                  Water Recovery
+                </p>
+                <span
+                  className="rounded-full border px-sm py-xs text-caption"
+                  style={waterBadge.style}
+                >
+                  {waterBadge.label}
+                </span>
+              </div>
+
+              <dl className="mt-sm space-y-xs">
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-caption" style={inkStyle}>
+                    Billed to Tenants
+                  </dt>
+                  <dd className="text-amount" style={inkStyle}>
+                    {formatKes(metrics.waterRevenue)}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-caption" style={inkStyle}>
+                    Bulk Water Bill
+                  </dt>
+                  <dd className="text-amount" style={inkStyle}>
+                    {formatKes(waterBulkLogged)}
+                  </dd>
+                </div>
+              </dl>
+
+              <div
+                className="mt-sm h-2 overflow-hidden rounded-full"
+                style={{ backgroundColor: '#E7E2DA' }}
+                role="progressbar"
+                aria-label="Water billed to tenants against bulk water bill"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={waterProgress}
+              >
+                <div
+                  className="h-full rounded-full"
+                  style={{ width: `${waterProgress}%`, backgroundColor: '#0284C7' }}
+                />
+              </div>
+            </div>
+
+            <div
+              className="rounded-md border p-sm"
+              style={{ borderColor: '#E7E2DA', backgroundColor: '#FFFFFF' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-sm">
+                <p className="text-label" style={inkStyle}>
+                  KPLC / Electricity Recovery
+                </p>
+                <span
+                  className="rounded-full border px-sm py-xs text-caption"
+                  style={kplcBadge.style}
+                >
+                  {kplcBadge.label}
+                </span>
+              </div>
+
+              <dl className="mt-sm space-y-xs">
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-caption" style={inkStyle}>
+                    Billed to Tenants
+                  </dt>
+                  <dd className="text-amount" style={inkStyle}>
+                    {formatKes(metrics.tenantElecBilled)}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-caption" style={inkStyle}>
+                    Bulk KPLC Bill
+                  </dt>
+                  <dd className="text-amount" style={inkStyle}>
+                    {formatKes(kplcBulkLogged)}
+                  </dd>
+                </div>
+              </dl>
+
+              <div
+                className="mt-sm h-2 overflow-hidden rounded-full"
+                style={{ backgroundColor: '#E7E2DA' }}
+                role="progressbar"
+                aria-label="KPLC billed to tenants against bulk KPLC bill"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={kplcProgress}
+              >
+                <div
+                  className="h-full rounded-full"
+                  style={{ width: `${kplcProgress}%`, backgroundColor: '#D97706' }}
+                />
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
