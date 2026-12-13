@@ -597,7 +597,7 @@ function ArrearsBreakdownCard({
 }: {
   onInspectUnit: (unitId: string) => void
 }) {
-  const { activePropertyMetrics, activeUnitBillings } = useKodi()
+  const { activeProperty, activePropertyMetrics, activeUnitBillings, expenses } = useKodi()
   const metrics = activePropertyMetrics
   const recovery =
     metrics.grossExpected > 0
@@ -612,7 +612,6 @@ function ArrearsBreakdownCard({
     .sort((a, b) => b.balanceDue - a.balanceDue)
     .slice(0, 4)
   const subMetered = metrics.waterRevenue + metrics.tenantElecBilled
-  const utilityVariance = subMetered - metrics.bulkKplcPaid
   const utilityRecovery =
     metrics.bulkKplcPaid > 0 ? Math.round((subMetered / metrics.bulkKplcPaid) * 100) : 0
   const utilityTone: BadgeTone =
@@ -631,13 +630,38 @@ function ArrearsBreakdownCard({
         : utilityTone === 'danger'
           ? 'bg-danger'
           : 'bg-border'
+  const utilityExpenses = expenses.filter(
+    (expense) => expense.propertyId === activeProperty.id && expense.category === 'utilities',
+  )
+  const waterBulkLogged = utilityExpenses
+    .filter((expense) => /water|borehole/i.test(expense.description))
+    .reduce((sum, expense) => sum + expense.amount, 0)
+  const kplcBulkLogged = utilityExpenses
+    .filter((expense) => !/water|borehole/i.test(expense.description))
+    .reduce((sum, expense) => sum + expense.amount, 0)
+  const waterRecovery =
+    waterBulkLogged > 0 ? Math.round((metrics.waterRevenue / waterBulkLogged) * 100) : 0
+  const kplcRecovery =
+    kplcBulkLogged > 0 ? Math.round((metrics.tenantElecBilled / kplcBulkLogged) * 100) : 0
+  const waterTone: BadgeTone =
+    waterBulkLogged === 0
+      ? 'neutral'
+      : waterRecovery >= 100
+        ? 'success'
+        : waterRecovery >= 80
+          ? 'warning'
+          : 'danger'
+  const kplcTone: BadgeTone =
+    kplcBulkLogged === 0
+      ? 'neutral'
+      : kplcRecovery >= 100
+        ? 'success'
+        : kplcRecovery >= 80
+          ? 'warning'
+          : 'danger'
 
   return (
-    <motion.section
-      variants={fading}
-      initial="hidden"
-      whileInView="show"
-      viewport={{ once: true, amount: 0.2 }}
+    <section
       aria-label="Arrears and collection breakdown"
       className="pulse-box mt-lg rounded-lg border border-border bg-surface shadow-card"
     >
@@ -719,28 +743,45 @@ function ArrearsBreakdownCard({
             />
           </div>
 
-          <dl className="mt-md space-y-sm">
-            <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
-              <dt className="text-label text-text-muted">
-                Water + KPLC billed to tenants
-              </dt>
-              <dd className="text-amount text-text">{formatKes(subMetered)}</dd>
+          <div className="mt-md space-y-md">
+            <div className="rounded-md border border-border bg-background p-sm">
+              <div className="flex flex-wrap items-center justify-between gap-sm">
+                <p className="text-label text-text">Water Recovery</p>
+                <StatusBadge tone={waterTone}>
+                  {waterBulkLogged > 0 ? `${waterRecovery}%` : 'No bulk bill'}
+                </StatusBadge>
+              </div>
+              <dl className="mt-xs space-y-xs">
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-caption text-text-muted">Billed to tenants</dt>
+                  <dd className="text-amount text-text">{formatKes(metrics.waterRevenue)}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-caption text-text-muted">Bulk water expenses logged</dt>
+                  <dd className="text-amount text-text">{formatKes(waterBulkLogged)}</dd>
+                </div>
+              </dl>
             </div>
-            <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
-              <dt className="text-label text-text-muted">Utility expenses logged</dt>
-              <dd className="text-amount text-text">{formatKes(metrics.bulkKplcPaid)}</dd>
+
+            <div className="rounded-md border border-border bg-background p-sm">
+              <div className="flex flex-wrap items-center justify-between gap-sm">
+                <p className="text-label text-text">KPLC / Electricity Recovery</p>
+                <StatusBadge tone={kplcTone}>
+                  {kplcBulkLogged > 0 ? `${kplcRecovery}%` : 'No bulk bill'}
+                </StatusBadge>
+              </div>
+              <dl className="mt-xs space-y-xs">
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-caption text-text-muted">Billed to tenants</dt>
+                  <dd className="text-amount text-text">{formatKes(metrics.tenantElecBilled)}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-caption text-text-muted">Bulk KPLC expenses logged</dt>
+                  <dd className="text-amount text-text">{formatKes(kplcBulkLogged)}</dd>
+                </div>
+              </dl>
             </div>
-            <div className="flex items-center justify-between gap-sm">
-              <dt className="text-label text-text-muted">Variance</dt>
-              <dd
-                className={`text-amount ${
-                  utilityVariance >= 0 ? 'text-success' : 'text-danger'
-                }`}
-              >
-                {formatKes(utilityVariance)}
-              </dd>
-            </div>
-          </dl>
+          </div>
 
           <p className="mt-md rounded-sm bg-background p-sm text-caption text-text-muted">
             Compares sub-metered water and KPLC charges billed to tenants against bulk utility
@@ -748,7 +789,7 @@ function ArrearsBreakdownCard({
           </p>
         </div>
       </div>
-    </motion.section>
+    </section>
   )
 }
 
@@ -906,10 +947,13 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
     activeProperty.units.map((unit) => unit.unitNumber.toUpperCase()),
   )
   const previewCodes: string[] = []
+  const previewRanges: string[] = []
   let duplicates = 0
 
   if (validRange && prefixes.length > 0) {
     for (const prefix of prefixes) {
+      const codes: string[] = []
+
       for (let index = start; index <= end; index += 1) {
         const code = `${prefix}${index}`
 
@@ -918,13 +962,17 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
         } else {
           taken.add(code)
           previewCodes.push(code)
+          codes.push(code)
         }
+      }
+
+      if (codes.length > 0) {
+        previewRanges.push(
+          codes.length === 1 ? codes[0] : `${codes[0]} – ${codes[codes.length - 1]}`,
+        )
       }
     }
   }
-
-  const firstCode = previewCodes[0]
-  const lastCode = previewCodes[previewCodes.length - 1]
 
   function handleSubmit() {
     setError('')
@@ -1138,9 +1186,7 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
               <p className="text-label">
                 Creates {previewCodes.length} vacant{' '}
                 {previewCodes.length === 1 ? 'unit' : 'units'}:{' '}
-                <span className="font-mono">
-                  {firstCode} – {lastCode}
-                </span>{' '}
+                <span className="font-mono">{previewRanges.join(', ')}</span>{' '}
                 at {formatKes(Number.isFinite(rent) ? rent : 0)}/mo · {unitType}
                 {parsedFloor !== null ? ` · ${floorDisplayLabel(parsedFloor)}` : ''}
                 {duplicates > 0 ? ` · skips ${duplicates} existing` : ''}
