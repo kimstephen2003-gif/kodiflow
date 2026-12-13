@@ -884,7 +884,11 @@ const floorLabelSuggestions = [
   'Second Floor',
   'Third Floor',
   'Fourth Floor',
+  'Fifth Floor',
+  'Rooftop',
 ]
+
+const CUSTOM_FLOOR_OPTION = 'Custom...'
 
 const unitTypeOptions = ['Bedsitter', '1 Bedroom', '2 Bedroom', '3 Bedroom', 'Shop']
 
@@ -984,7 +988,8 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
   const [blockPrefix, setBlockPrefix] = useState('A')
   const [startNumber, setStartNumber] = useState('1')
   const [endNumber, setEndNumber] = useState('10')
-  const [floorLabel, setFloorLabel] = useState('Second Floor')
+  const [floorLabel, setFloorLabel] = useState('Ground Floor')
+  const [customFloorLabel, setCustomFloorLabel] = useState('')
   const [unitType, setUnitType] = useState('Bedsitter')
   const [rentAmount, setRentAmount] = useState('6500')
   const [garbageFee, setGarbageFee] = useState(String(activeProperty.garbageFeeMonthly || 300))
@@ -996,7 +1001,9 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
   const start = Number.parseInt(startNumber, 10)
   const end = Number.parseInt(endNumber, 10)
   const rent = Number(rentAmount)
-  const parsedFloor = parseFloorLabel(floorLabel)
+  const isCustomFloor = floorLabel === CUSTOM_FLOOR_OPTION
+  const effectiveFloorLabel = isCustomFloor ? customFloorLabel : floorLabel
+  const parsedFloor = parseFloorLabel(effectiveFloorLabel)
   const validRange =
     Number.isFinite(start) && Number.isFinite(end) && start >= 1 && end >= start
   const prefixes = [
@@ -1122,19 +1129,29 @@ function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
             <label htmlFor="bulk-floor" className="text-caption text-text-muted">
               Floor Label
             </label>
-            <input
+            <select
               id="bulk-floor"
               value={floorLabel}
               onChange={(event) => setFloorLabel(event.target.value)}
-              list="bulk-floor-options"
-              placeholder="e.g. Ground Floor"
               className={modalInputClass()}
-            />
-            <datalist id="bulk-floor-options">
+            >
               {floorLabelSuggestions.map((option) => (
-                <option key={option} value={option} />
+                <option key={option} value={option}>
+                  {option}
+                </option>
               ))}
-            </datalist>
+              <option value={CUSTOM_FLOOR_OPTION}>{CUSTOM_FLOOR_OPTION}</option>
+            </select>
+            {isCustomFloor ? (
+              <input
+                id="bulk-floor-custom"
+                value={customFloorLabel}
+                onChange={(event) => setCustomFloorLabel(event.target.value)}
+                placeholder="e.g. Mezzanine"
+                aria-label="Custom floor label"
+                className={modalInputClass()}
+              />
+            ) : null}
             <p className="mt-xs text-caption text-text-muted">
               {parsedFloor !== null
                 ? `Saved as floor ${parsedFloor}.`
