@@ -10,6 +10,7 @@ import {
   Building,
   Check,
   ChevronDown,
+  Download,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -38,6 +39,11 @@ const roleOptions: SegmentedOption<Role>[] = [
   { value: 'caretaker', label: 'Caretaker', icon: KeyRound },
 ]
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>
+}
+
 function workspaceUnitCount(workspace: Workspace): number {
   return workspace.properties.reduce((sum, property) => sum + property.units.length, 0)
 }
@@ -59,6 +65,7 @@ export function Navbar() {
     caretakerLocked,
   } = useKodi()
   const [ownerMenuOpen, setOwnerMenuOpen] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const ownerMenuRef = useRef<HTMLDivElement>(null)
   const roleDisabled = activePage === 'showcase' || caretakerLocked
   const { scrollY } = useScroll()
@@ -67,6 +74,38 @@ export function Navbar() {
   useMotionValueEvent(scrollY, 'change', (latest) => {
     setCondensed(latest > 24)
   })
+
+  useEffect(() => {
+    function handleBeforeInstallPrompt(event: Event) {
+      event.preventDefault()
+      setInstallPrompt(event as BeforeInstallPromptEvent)
+    }
+
+    function handleAppInstalled() {
+      setInstallPrompt(null)
+    }
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
+    window.addEventListener('appinstalled', handleAppInstalled)
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
+      window.removeEventListener('appinstalled', handleAppInstalled)
+    }
+  }, [])
+
+  async function handleInstallApp() {
+    if (!installPrompt) {
+      return
+    }
+
+    await installPrompt.prompt()
+    const choice = await installPrompt.userChoice
+
+    if (choice.outcome === 'accepted') {
+      setInstallPrompt(null)
+    }
+  }
 
   useEffect(() => {
     if (!ownerMenuOpen) {
@@ -234,24 +273,26 @@ export function Navbar() {
             />
           </div>
 
-          <Pulse className="hidden shrink-0 md:inline-flex">
-            <MagneticButton>
-              <Button
-                variant="accent"
-                pressable
-                className="shrink-0 whitespace-nowrap"
-                onClick={() => {
-                  setActivePage('showcase')
-                  window.scrollTo({ top: 0, behavior: 'smooth' })
-                }}
-              >
-                Book a Viewing
-                <Bounce axis="x">
-                  <ArrowRight className="size-4" aria-hidden="true" />
-                </Bounce>
-              </Button>
-            </MagneticButton>
-          </Pulse>
+          {caretakerLocked ? null : (
+            <Pulse className="hidden shrink-0 md:inline-flex">
+              <MagneticButton>
+                <Button
+                  variant="accent"
+                  pressable
+                  className="shrink-0 whitespace-nowrap"
+                  onClick={() => {
+                    setActivePage('showcase')
+                    window.scrollTo({ top: 0, behavior: 'smooth' })
+                  }}
+                >
+                  Book a Viewing
+                  <Bounce axis="x">
+                    <ArrowRight className="size-4" aria-hidden="true" />
+                  </Bounce>
+                </Button>
+              </MagneticButton>
+            </Pulse>
+          )}
 
           {user ? (
             <button
@@ -277,6 +318,21 @@ export function Navbar() {
               <span className="hidden xl:inline">Owner Sign In</span>
             </button>
           )}
+
+          {installPrompt ? (
+            <button
+              type="button"
+              onClick={() => {
+                void handleInstallApp()
+              }}
+              aria-label="Install KodiFlow app"
+              title="Install KodiFlow as an app"
+              className="focus-ring inline-flex h-10 shrink-0 items-center gap-xs rounded-md border border-accent/50 bg-accent-soft px-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
+            >
+              <Download className="size-4" aria-hidden="true" />
+              <span className="hidden xl:inline">Install App</span>
+            </button>
+          ) : null}
 
           <button
             type="button"

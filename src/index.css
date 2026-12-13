@@ -330,6 +330,10 @@
   background-color: color-mix(in srgb, var(--color-background) 88%, transparent);
 }
 
+.owner-statement-print {
+  display: none;
+}
+
 @media print {
   @page {
     margin: 12mm;
@@ -343,6 +347,21 @@
   /* Hide the whole app (chrome, drawer, backdrop) except the receipt portal. */
   body:has(.receipt-print-portal) > *:not(.receipt-print-portal) {
     display: none !important;
+  }
+
+  /* Hide the whole app (chrome, action buttons, modals) except the owner statement. */
+  body:has(.owner-statement-print) > *:not(.owner-statement-print) {
+    display: none !important;
+  }
+
+  .owner-statement-print {
+    display: block !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .owner-statement-print tr {
+    break-inside: avoid;
   }
 
   *,

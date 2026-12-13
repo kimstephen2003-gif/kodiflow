@@ -1,10 +1,14 @@
 import {
+  useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   ArrowUpRight,
@@ -12,10 +16,12 @@ import {
   Building2,
   CalendarDays,
   Check,
+  ChevronDown,
   CircleDollarSign,
   Cloud,
   CloudOff,
   Copy,
+  Download,
   Droplets,
   Gauge,
   KeyRound,
@@ -23,6 +29,7 @@ import {
   Lock,
   MapPin,
   Plus,
+  Printer,
   Receipt,
   ScrollText,
   ShieldAlert,
@@ -46,7 +53,7 @@ import { ScrollReveal, TiltSpotlightCard } from '../components/MotionPrimitives'
 import { StatusBadge, type BadgeTone } from '../components/StatusBadge'
 import { UnitFormModal } from '../components/UnitFormModal'
 import { useKodi } from '../context/KodiContext'
-import { formatDate, formatKes, getInitials } from '../lib/format'
+import { formatDate, formatKes, formatNumber, getInitials } from '../lib/format'
 import type {
   Expense,
   ExpenseCategory,
@@ -1501,6 +1508,222 @@ function ResetWorkspaceModal({ onClose }: { onClose: () => void }) {
   )
 }
 
+function billingPeriodLabel(property: Property): string {
+  return property.billingCycleStartedAt
+    ? `Billing period since ${formatDate(property.billingCycleStartedAt)}`
+    : 'Current billing period · all recorded activity'
+}
+
+function lineAmount(
+  billing: UnitBilling,
+  type: 'rent' | 'water' | 'electricity' | 'garbage',
+): number {
+  return billing.lineItems
+    .filter((item) => item.type === type)
+    .reduce((sum, item) => sum + item.amount, 0)
+}
+
+function csvCell(value: string | number): string {
+  const text = String(value)
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+}
+
+function reportFileSlug(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'building'
+}
+
+function OwnerStatementPrintDocument({ onDone }: { onDone: () => void }) {
+  const { activeWorkspace, activeProperty, activePropertyMetrics, activeUnitBillings } = useKodi()
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      window.print()
+      onDone()
+    }, 150)
+
+    return () => window.clearTimeout(timer)
+  }, [onDone])
+
+  const metrics = activePropertyMetrics
+  const period = billingPeriodLabel(activeProperty)
+  const [generatedAt] = useState(() => formatDate(new Date().toISOString()))
+  const totals = activeUnitBillings.reduce(
+    (sum, billing) => ({
+      baseRent: sum.baseRent + lineAmount(billing, 'rent'),
+      water: sum.water + lineAmount(billing, 'water'),
+      electricity: sum.electricity + lineAmount(billing, 'electricity'),
+      garbage: sum.garbage + lineAmount(billing, 'garbage'),
+      billed: sum.billed + billing.totalBilled,
+      paid: sum.paid + billing.totalPaid,
+      balance: sum.balance + billing.balanceDue,
+    }),
+    { baseRent: 0, water: 0, electricity: 0, garbage: 0, billed: 0, paid: 0, balance: 0 },
+  )
+
+  return createPortal(
+    <article className="owner-statement-print bg-white text-black">
+      <header className="flex items-start justify-between gap-lg border-b-2 border-black pb-md">
+        <div>
+          <p className="text-caption uppercase tracking-wide">
+            KodiFlow · Owner payout statement
+          </p>
+          <h1 className="mt-xs font-display text-2xl font-semibold">
+            {activeWorkspace.ownerName}
+          </h1>
+          <p className="mt-xs text-label">
+            {activeWorkspace.portfolioName}
+            {activeWorkspace.location ? ` · ${activeWorkspace.location}` : ''}
+          </p>
+        </div>
+        <dl className="shrink-0 space-y-xs text-right font-mono text-caption tabular-nums">
+          <div>
+            <dt className="uppercase tracking-wide">Statement date</dt>
+            <dd>{generatedAt}</dd>
+          </div>
+          <div>
+            <dt className="uppercase tracking-wide">Billing period</dt>
+            <dd>{period}</dd>
+          </div>
+        </dl>
+      </header>
+
+      <section
+        aria-label="Building details"
+        className="mt-md grid gap-sm text-caption sm:grid-cols-2"
+      >
+        <dl>
+          <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+            <dt>Building</dt>
+            <dd className="font-semibold">{activeProperty.name}</dd>
+          </div>
+          <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+            <dt>Location</dt>
+            <dd className="text-right">
+              {activeProperty.address || activeProperty.location || '—'}
+            </dd>
+          </div>
+        </dl>
+        <dl>
+          <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+            <dt>Units</dt>
+            <dd>
+              {metrics.totalUnits} total · {metrics.occupiedUnits} occupied
+            </dd>
+          </div>
+          <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+            <dt>Outstanding arrears</dt>
+            <dd>{formatKes(metrics.totalArrears)}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section aria-label="Owner payout summary" className="mt-md grid grid-cols-3 gap-sm">
+        {[
+          { label: 'Gross Collections', value: metrics.totalCollected },
+          { label: 'Total Operating Expenses', value: metrics.totalExpenses },
+          { label: 'Net Owner Payout', value: metrics.netOperatingIncome },
+        ].map((item) => (
+          <div key={item.label} className="rounded-sm border border-black p-sm">
+            <p className="text-caption uppercase tracking-wide">{item.label}</p>
+            <p className="mt-xs font-mono text-lg font-semibold tabular-nums">
+              {formatKes(item.value)}
+            </p>
+          </div>
+        ))}
+      </section>
+
+      <section aria-label="Unit-by-unit breakdown" className="mt-md">
+        <h2 className="text-label font-semibold uppercase tracking-wide">
+          Unit-by-unit breakdown
+        </h2>
+        <table className="mt-xs w-full border-collapse text-left text-[10px] leading-tight">
+          <thead>
+            <tr className="border-b-2 border-black">
+              {[
+                'Unit',
+                'Floor',
+                'Type',
+                'Tenant',
+                'Base Rent',
+                'Water',
+                'Electricity',
+                'Garbage',
+                'Total Billed',
+                'Paid',
+                'Balance Due',
+              ].map((heading, index) => (
+                <th
+                  key={heading}
+                  className={`py-xs pr-xs font-semibold ${index >= 4 ? 'text-right' : ''}`}
+                >
+                  {heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {activeUnitBillings.map((billing) => (
+              <tr key={billing.unit.id} className="border-b border-black/30 font-mono tabular-nums">
+                <td className="py-xs pr-xs font-sans font-semibold">
+                  {billing.unit.unitNumber}
+                </td>
+                <td className="py-xs pr-xs font-sans">
+                  {floorDisplayLabel(billing.unit.floor)}
+                </td>
+                <td className="py-xs pr-xs font-sans">{billing.unit.type}</td>
+                <td className="max-w-[7rem] truncate py-xs pr-xs font-sans">
+                  {billing.unit.tenantName ?? 'Vacant'}
+                </td>
+                <td className="py-xs pr-xs text-right">{formatNumber(lineAmount(billing, 'rent'))}</td>
+                <td className="py-xs pr-xs text-right">
+                  {formatNumber(lineAmount(billing, 'water'))}
+                </td>
+                <td className="py-xs pr-xs text-right">
+                  {formatNumber(lineAmount(billing, 'electricity'))}
+                </td>
+                <td className="py-xs pr-xs text-right">
+                  {formatNumber(lineAmount(billing, 'garbage'))}
+                </td>
+                <td className="py-xs pr-xs text-right">{formatNumber(billing.totalBilled)}</td>
+                <td className="py-xs pr-xs text-right">{formatNumber(billing.totalPaid)}</td>
+                <td className="py-xs text-right">{formatNumber(billing.balanceDue)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="border-t-2 border-black font-semibold">
+              <td className="py-xs pr-xs" colSpan={4}>
+                Totals · {activeUnitBillings.length} units
+              </td>
+              <td className="py-xs pr-xs text-right">{formatNumber(totals.baseRent)}</td>
+              <td className="py-xs pr-xs text-right">{formatNumber(totals.water)}</td>
+              <td className="py-xs pr-xs text-right">{formatNumber(totals.electricity)}</td>
+              <td className="py-xs pr-xs text-right">{formatNumber(totals.garbage)}</td>
+              <td className="py-xs pr-xs text-right">{formatNumber(totals.billed)}</td>
+              <td className="py-xs pr-xs text-right">{formatNumber(totals.paid)}</td>
+              <td className="py-xs text-right">{formatNumber(totals.balance)}</td>
+            </tr>
+          </tfoot>
+        </table>
+        <p className="mt-xs text-caption">
+          Amounts in KES. Water and electricity follow sub-metered consumption where applicable.
+        </p>
+      </section>
+
+      <footer className="mt-lg flex items-end justify-between gap-lg border-t border-black pt-sm text-caption">
+        <p className="max-w-sm">
+          Prepared by KodiFlow for {activeWorkspace.ownerName}. Gross collections are payments
+          recorded in the billing period; operating expenses are logged building costs.
+        </p>
+        <div className="shrink-0 text-right">
+          <p className="w-40 border-t border-black pt-xs">Authorized signature</p>
+        </div>
+      </footer>
+    </article>,
+    document.body,
+  )
+}
+
 export function LandlordDashboard() {
   const {
     activeWorkspace,
@@ -1535,6 +1758,37 @@ export function LandlordDashboard() {
     unitId: null,
   })
   const [billingCycleOpen, setBillingCycleOpen] = useState(false)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [statementPrintOpen, setStatementPrintOpen] = useState(false)
+  const exportMenuRef = useRef<HTMLDivElement>(null)
+
+  const closeStatementPrint = useCallback(() => setStatementPrintOpen(false), [])
+
+  useEffect(() => {
+    if (!exportMenuOpen) {
+      return
+    }
+
+    function handlePointerDown(event: PointerEvent) {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
+        setExportMenuOpen(false)
+      }
+    }
+
+    function handleKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setExportMenuOpen(false)
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [exportMenuOpen])
 
   const drawerUnitId = selectedUnitId ?? inspectUnitId
 
@@ -1592,6 +1846,68 @@ export function LandlordDashboard() {
       event.preventDefault()
       openUnit(billing)
     }
+  }
+
+  function handleExportOwnerCsv() {
+    setExportMenuOpen(false)
+    const generatedAt = new Date()
+    const stamp = generatedAt.toISOString().slice(0, 10)
+    const rows: string[][] = [
+      ['KodiFlow Owner Payout Report'],
+      ['Owner', activeWorkspace.ownerName],
+      ['Building', activeProperty.name],
+      ['Location', activeProperty.address || activeProperty.location],
+      ['Billing Period', billingPeriodLabel(activeProperty)],
+      ['Generated', generatedAt.toLocaleString('en-KE')],
+      [],
+      [
+        'Unit',
+        'Floor',
+        'Type',
+        'Tenant',
+        'Base Rent',
+        'Water',
+        'Electricity',
+        'Garbage',
+        'Total Billed',
+        'Paid',
+        'Balance Due',
+      ],
+      ...activeUnitBillings.map((billing) => [
+        billing.unit.unitNumber,
+        String(billing.unit.floor),
+        billing.unit.type,
+        billing.unit.tenantName ?? 'Vacant',
+        String(Math.round(lineAmount(billing, 'rent'))),
+        String(Math.round(lineAmount(billing, 'water'))),
+        String(Math.round(lineAmount(billing, 'electricity'))),
+        String(Math.round(lineAmount(billing, 'garbage'))),
+        String(Math.round(billing.totalBilled)),
+        String(Math.round(billing.totalPaid)),
+        String(Math.round(billing.balanceDue)),
+      ]),
+      [],
+      ['Summary'],
+      ['Gross Collections', String(Math.round(metrics.totalCollected))],
+      ['Total Operating Expenses', String(Math.round(metrics.totalExpenses))],
+      ['Net Owner Payout', String(Math.round(metrics.netOperatingIncome))],
+    ]
+    const csv = rows.map((row) => row.map((cell) => csvCell(cell)).join(',')).join('\r\n')
+    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+
+    anchor.href = url
+    anchor.download = `kodiflow-owner-report-${reportFileSlug(activeProperty.name)}-${stamp}.csv`
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  function handlePrintOwnerStatement() {
+    setExportMenuOpen(false)
+    setStatementPrintOpen(true)
   }
 
   const noiTone =
@@ -1695,6 +2011,74 @@ export function LandlordDashboard() {
               <CalendarDays className="size-3" aria-hidden="true" />
               Close Month & Roll Over
             </button>
+            <div ref={exportMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={exportMenuOpen}
+                onClick={() => setExportMenuOpen((open) => !open)}
+                className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
+              >
+                <Download className="size-3" aria-hidden="true" />
+                Export Owner Report
+                <ChevronDown className="size-3" aria-hidden="true" />
+              </button>
+
+              <AnimatePresence>
+                {exportMenuOpen ? (
+                  <motion.div
+                    key="owner-report-menu"
+                    role="menu"
+                    aria-label="Export owner report"
+                    initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                    transition={{ duration: 0.16, ease: 'easeOut' }}
+                    className="absolute right-0 top-full z-30 mt-sm w-64 origin-top-right overflow-hidden rounded-md border border-border bg-surface p-xs text-text shadow-elevated"
+                  >
+                    <p className="px-sm py-xs text-caption uppercase tracking-wide text-text-muted">
+                      {activeProperty.name} · owner report
+                    </p>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleExportOwnerCsv}
+                      className="focus-ring flex w-full items-start gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle"
+                    >
+                      <Download
+                        className="mt-xs size-4 shrink-0 text-accent"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-label text-text">Download CSV</span>
+                        <span className="block text-caption font-normal text-text-muted">
+                          Unit-by-unit breakdown plus payout summary
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handlePrintOwnerStatement}
+                      className="focus-ring flex w-full items-start gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle"
+                    >
+                      <Printer
+                        className="mt-xs size-4 shrink-0 text-accent"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-label text-text">
+                          Print / Save PDF Statement
+                        </span>
+                        <span className="block text-caption font-normal text-text-muted">
+                          Clean owner statement ready to share
+                        </span>
+                      </span>
+                    </button>
+                  </motion.div>
+                ) : null}
+              </AnimatePresence>
+            </div>
             <Pulse>
               <StatusBadge tone={metrics.totalArrears > 0 ? 'danger' : 'success'}>
                 <Swing>
@@ -2264,6 +2648,10 @@ export function LandlordDashboard() {
           />
         ) : null}
       </AnimatePresence>
+
+      {statementPrintOpen ? (
+        <OwnerStatementPrintDocument onDone={closeStatementPrint} />
+      ) : null}
     </div>
   )
 }
