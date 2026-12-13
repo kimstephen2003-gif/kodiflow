@@ -11,15 +11,17 @@ import { LandlordDashboard } from './pages/LandlordDashboard'
 import { LandingShowcase } from './pages/LandingShowcase'
 
 function App() {
-  const { activePage, activeRole, activeWorkspace } = useKodi()
-  const activeViewKey = activePage === 'showcase' ? 'showcase' : `workspace-${activeRole}`
+  const { activePage, activeRole, activeWorkspace, caretakerLocked } = useKodi()
+  const effectivePage = caretakerLocked ? 'workspace' : activePage
+  const effectiveRole = caretakerLocked ? 'caretaker' : activeRole
+  const activeViewKey = effectivePage === 'showcase' ? 'showcase' : `workspace-${effectiveRole}`
 
   useEffect(() => {
     document.title =
-      activePage === 'showcase'
+      effectivePage === 'showcase'
         ? 'KodiFlow — Apartment & Hostel Management'
         : `${activeWorkspace.portfolioName} — KodiFlow`
-  }, [activePage, activeWorkspace.portfolioName])
+  }, [effectivePage, activeWorkspace.portfolioName])
 
   return (
     <MotionConfig reducedMotion="user">
@@ -36,9 +38,9 @@ function App() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.22, ease: 'easeOut' }}
               >
-                {activePage === 'showcase' ? (
+                {effectivePage === 'showcase' ? (
                   <LandingShowcase />
-                ) : activeRole === 'landlord' ? (
+                ) : effectiveRole === 'landlord' ? (
                   <LandlordDashboard />
                 ) : (
                   <CaretakerView />

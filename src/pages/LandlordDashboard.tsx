@@ -5,19 +5,25 @@ import {
   Bell,
   Building2,
   CalendarDays,
+  Check,
   CircleDollarSign,
   Cloud,
   CloudOff,
+  Copy,
   Droplets,
   Gauge,
+  KeyRound,
+  Layers,
+  Lock,
   MapPin,
   Plus,
   Receipt,
-  RotateCcw,
   ScrollText,
+  ShieldAlert,
   TrendingUp,
   Users,
   Wallet,
+  X,
   Zap,
   type LucideIcon,
 } from 'lucide-react'
@@ -746,6 +752,532 @@ function ArrearsBreakdownCard({
   )
 }
 
+function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text)
+  }
+
+  return Promise.resolve()
+}
+
+function caretakerUrl(buildingId: string): string {
+  return `${window.location.origin}/?mode=caretaker&building=${buildingId}`
+}
+
+function modalInputClass(hasError = false): string {
+  return `focus-ring mt-xs w-full rounded-sm border bg-background px-sm py-sm text-label text-text placeholder:text-text-muted ${
+    hasError
+      ? 'border-danger hover:border-danger focus-ring-danger'
+      : 'border-border hover:border-secondary/40'
+  }`
+}
+
+interface ModalShellProps {
+  titleId: string
+  kicker: string
+  title: string
+  icon: LucideIcon
+  onClose: () => void
+  children: ReactNode
+  maxWidth?: string
+}
+
+function ModalShell({
+  titleId,
+  kicker,
+  title,
+  icon: Icon,
+  onClose,
+  children,
+  maxWidth = 'max-w-copy',
+}: ModalShellProps) {
+  return (
+    <div className="fixed inset-0 z-[75] flex items-center justify-center p-md">
+      <motion.button
+        type="button"
+        aria-label={`Close ${title.toLowerCase()} dialog`}
+        onClick={onClose}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.18 }}
+        className="absolute inset-0 bg-background/80"
+      />
+      <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 10 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+        className={`pulse-box relative max-h-screen w-full ${maxWidth} overflow-y-auto rounded-lg border border-border bg-surface p-lg shadow-elevated`}
+      >
+        <div className="flex items-start justify-between gap-sm border-b border-border pb-md">
+          <div className="flex items-center gap-sm">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent-text">
+              <Icon className="size-5" aria-hidden="true" />
+            </span>
+            <div>
+              <p className="text-caption uppercase tracking-wide text-primary">{kicker}</p>
+              <h2 id={titleId} className="mt-xs text-section text-primary">
+                {title}
+              </h2>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`Close ${title.toLowerCase()} dialog`}
+            className="focus-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-background hover:text-text"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+        {children}
+      </motion.div>
+    </div>
+  )
+}
+
+function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
+  const { activeProperty, bulkAddUnits } = useKodi()
+  const [blockPrefix, setBlockPrefix] = useState('A')
+  const [startNumber, setStartNumber] = useState('1')
+  const [endNumber, setEndNumber] = useState('10')
+  const [rentAmount, setRentAmount] = useState('6500')
+  const [garbageFee, setGarbageFee] = useState(String(activeProperty.garbageFeeMonthly || 300))
+  const [billingMode, setBillingMode] = useState<'metered' | 'flat'>('metered')
+  const [flatElectricityFee, setFlatElectricityFee] = useState('')
+  const [error, setError] = useState('')
+  const [result, setResult] = useState<string | null>(null)
+
+  const start = Number.parseInt(startNumber, 10)
+  const end = Number.parseInt(endNumber, 10)
+  const rent = Number(rentAmount)
+  const validRange =
+    Number.isFinite(start) && Number.isFinite(end) && start >= 1 && end >= start
+  const count = validRange ? end - start + 1 : 0
+  const existing = new Set(
+    activeProperty.units.map((unit) => unit.unitNumber.toUpperCase()),
+  )
+  const previewCodes: string[] = []
+  let duplicates = 0
+
+  if (validRange && blockPrefix.trim()) {
+    const prefix = blockPrefix.trim().toUpperCase()
+
+    for (let index = start; index <= end; index += 1) {
+      const code = `${prefix}${index}`
+
+      if (existing.has(code)) {
+        duplicates += 1
+      } else {
+        previewCodes.push(code)
+      }
+    }
+  }
+
+  const firstCode = previewCodes[0]
+  const lastCode = previewCodes[previewCodes.length - 1]
+
+  function handleSubmit() {
+    setError('')
+
+    try {
+      const outcome = bulkAddUnits({
+        blockPrefix,
+        startNumber: start,
+        endNumber: end,
+        rentAmount: rent,
+        garbageFeeMonthly: Number(garbageFee) || 0,
+        billingMode,
+        flatElectricityFee: flatElectricityFee.trim() ? Number(flatElectricityFee) : undefined,
+      })
+
+      setResult(
+        `Created ${outcome.created.length} vacant ${
+          outcome.created.length === 1 ? 'unit' : 'units'
+        }${outcome.skipped.length > 0 ? ` · skipped ${outcome.skipped.length} existing` : ''}.`,
+      )
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : 'Could not add units.')
+    }
+  }
+
+  return (
+    <ModalShell
+      titleId="bulk-units-title"
+      kicker={`${activeProperty.name} · unit roster`}
+      title="Bulk Add Units"
+      icon={Layers}
+      onClose={onClose}
+    >
+      <div className="mt-md space-y-md">
+        <div className="grid gap-md sm:grid-cols-3">
+          <div>
+            <label htmlFor="bulk-prefix" className="text-caption text-text-muted">
+              Block / Floor Prefix
+            </label>
+            <input
+              id="bulk-prefix"
+              value={blockPrefix}
+              onChange={(event) => setBlockPrefix(event.target.value)}
+              placeholder="e.g. A, B, G"
+              autoFocus
+              className={`${modalInputClass()} font-mono uppercase`}
+            />
+          </div>
+          <div>
+            <label htmlFor="bulk-start" className="text-caption text-text-muted">
+              Start Number
+            </label>
+            <input
+              id="bulk-start"
+              value={startNumber}
+              onChange={(event) => setStartNumber(event.target.value)}
+              inputMode="numeric"
+              className={`${modalInputClass()} font-mono tabular-nums`}
+            />
+          </div>
+          <div>
+            <label htmlFor="bulk-end" className="text-caption text-text-muted">
+              End Number
+            </label>
+            <input
+              id="bulk-end"
+              value={endNumber}
+              onChange={(event) => setEndNumber(event.target.value)}
+              inputMode="numeric"
+              className={`${modalInputClass()} font-mono tabular-nums`}
+            />
+          </div>
+        </div>
+
+        <div className="grid gap-md sm:grid-cols-2">
+          <div>
+            <label htmlFor="bulk-rent" className="text-caption text-text-muted">
+              Monthly Base Rent (KES)
+            </label>
+            <input
+              id="bulk-rent"
+              value={rentAmount}
+              onChange={(event) => setRentAmount(event.target.value)}
+              inputMode="decimal"
+              placeholder="e.g. 6500"
+              className={`${modalInputClass()} font-mono text-amount tabular-nums`}
+            />
+          </div>
+          <div>
+            <label htmlFor="bulk-garbage" className="text-caption text-text-muted">
+              Monthly Garbage Fee (KES)
+            </label>
+            <input
+              id="bulk-garbage"
+              value={garbageFee}
+              onChange={(event) => setGarbageFee(event.target.value)}
+              inputMode="decimal"
+              placeholder="e.g. 300"
+              className={`${modalInputClass()} font-mono text-amount tabular-nums`}
+            />
+          </div>
+        </div>
+
+        <fieldset>
+          <legend className="text-caption text-text-muted">Utility Billing Mode</legend>
+          <div className="mt-xs grid grid-cols-2 gap-xs" role="group" aria-label="Utility billing mode">
+            {(
+              [
+                { value: 'metered', label: 'Sub-metered' },
+                { value: 'flat', label: 'Flat Fee' },
+              ] as const
+            ).map((option) => {
+              const isActive = billingMode === option.value
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => setBillingMode(option.value)}
+                  className={`focus-ring rounded-full border px-sm py-xs text-caption ${
+                    isActive
+                      ? 'border-transparent bg-primary text-primary-contrast'
+                      : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              )
+            })}
+          </div>
+        </fieldset>
+
+        {billingMode === 'flat' ? (
+          <div>
+            <label htmlFor="bulk-flat-electricity" className="text-caption text-text-muted">
+              Flat Electricity Fee (KES/mo, optional)
+            </label>
+            <input
+              id="bulk-flat-electricity"
+              value={flatElectricityFee}
+              onChange={(event) => setFlatElectricityFee(event.target.value)}
+              inputMode="decimal"
+              placeholder="e.g. 800"
+              className={`${modalInputClass()} font-mono text-amount tabular-nums`}
+            />
+            <p className="mt-xs text-caption text-text-muted">
+              Applied to the building as a fixed electricity fee. Water stays sub-metered per
+              building rate.
+            </p>
+          </div>
+        ) : null}
+
+        <div
+          aria-live="polite"
+          className={`rounded-md border p-md ${
+            validRange && previewCodes.length > 0
+              ? 'border-accent/40 bg-accent-soft text-accent-text'
+              : 'border-border bg-background text-text-muted'
+          }`}
+        >
+          {validRange && blockPrefix.trim() ? (
+            previewCodes.length > 0 ? (
+              <p className="text-label">
+                Creates {count - duplicates} vacant {count - duplicates === 1 ? 'unit' : 'units'}:{' '}
+                <span className="font-mono">
+                  {firstCode} – {lastCode}
+                </span>{' '}
+                at {formatKes(Number.isFinite(rent) ? rent : 0)}/mo
+                {duplicates > 0 ? ` · skips ${duplicates} existing` : ''}
+              </p>
+            ) : (
+              <p className="text-label">
+                All {count} unit codes already exist in {activeProperty.name}. Nothing to create.
+              </p>
+            )
+          ) : (
+            <p className="text-label">
+              Enter a block prefix and a valid number range to preview the units.
+            </p>
+          )}
+        </div>
+
+        {error ? <p className="text-caption text-danger">{error}</p> : null}
+        {result ? (
+          <p className="rounded-sm border border-success/30 bg-success/10 px-sm py-xs text-caption text-success">
+            {result}
+          </p>
+        ) : null}
+
+        <div className="flex flex-col-reverse gap-sm border-t border-border pt-md sm:flex-row sm:justify-end">
+          <Button variant="secondary" onClick={onClose}>
+            {result ? 'Done' : 'Cancel'}
+          </Button>
+          <Button
+            onClick={handleSubmit}
+            disabled={!validRange || previewCodes.length === 0}
+            className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Create {validRange ? count - duplicates : 0} Units
+          </Button>
+        </div>
+      </div>
+    </ModalShell>
+  )
+}
+
+function CaretakerPinModal({ onClose }: { onClose: () => void }) {
+  const { caretakerPin, updateCaretakerPin } = useKodi()
+  const [pin, setPin] = useState('')
+  const [confirmPin, setConfirmPin] = useState('')
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
+
+  function handleSave() {
+    setError('')
+    setSaved(false)
+
+    if (pin !== confirmPin) {
+      setError('The two PIN entries do not match.')
+      return
+    }
+
+    try {
+      updateCaretakerPin(pin)
+      setSaved(true)
+      setPin('')
+      setConfirmPin('')
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Could not save the PIN.')
+    }
+  }
+
+  return (
+    <ModalShell
+      titleId="caretaker-pin-title"
+      kicker="Caretaker access lock"
+      title="Landlord PIN"
+      icon={KeyRound}
+      onClose={onClose}
+      maxWidth="max-w-mobile"
+    >
+      <div className="mt-md space-y-md">
+        <p className="text-body text-text-muted">
+          The 4-digit PIN unlocks the full landlord dashboard from caretaker mode. It is stored on
+          this device in localStorage.
+        </p>
+        <div className="flex items-center justify-between gap-sm rounded-sm border border-border bg-background px-sm py-xs">
+          <span className="text-caption text-text-muted">Current PIN</span>
+          <span className="font-mono text-amount tabular-nums text-text">
+            {'•'.repeat(caretakerPin.length)}
+          </span>
+        </div>
+
+        <div className="grid gap-md sm:grid-cols-2">
+          <div>
+            <label htmlFor="caretaker-pin-new" className="text-caption text-text-muted">
+              New PIN
+            </label>
+            <input
+              id="caretaker-pin-new"
+              value={pin}
+              onChange={(event) => {
+                setPin(event.target.value.replace(/\D/g, '').slice(0, 4))
+                setError('')
+                setSaved(false)
+              }}
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="••••"
+              maxLength={4}
+              className={`${modalInputClass()} text-center font-mono text-kpi tracking-[0.5em]`}
+            />
+          </div>
+          <div>
+            <label htmlFor="caretaker-pin-confirm" className="text-caption text-text-muted">
+              Confirm PIN
+            </label>
+            <input
+              id="caretaker-pin-confirm"
+              value={confirmPin}
+              onChange={(event) => {
+                setConfirmPin(event.target.value.replace(/\D/g, '').slice(0, 4))
+                setError('')
+                setSaved(false)
+              }}
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="••••"
+              maxLength={4}
+              className={`${modalInputClass()} text-center font-mono text-kpi tracking-[0.5em]`}
+            />
+          </div>
+        </div>
+
+        {error ? <p className="text-caption text-danger">{error}</p> : null}
+        {saved ? (
+          <p className="rounded-sm border border-success/30 bg-success/10 px-sm py-xs text-caption text-success">
+            PIN updated. Caretakers will need the new PIN to unlock.
+          </p>
+        ) : null}
+
+        <div className="flex flex-col-reverse gap-sm border-t border-border pt-md sm:flex-row sm:justify-end">
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+          <Button
+            onClick={handleSave}
+            disabled={pin.length !== 4 || confirmPin.length !== 4}
+            className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+          >
+            Save PIN
+          </Button>
+        </div>
+      </div>
+    </ModalShell>
+  )
+}
+
+function ResetWorkspaceModal({ onClose }: { onClose: () => void }) {
+  const { resetWorkspaceData, user } = useKodi()
+  const [confirmation, setConfirmation] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function handleReset() {
+    if (confirmation !== 'RESET') {
+      return
+    }
+
+    setBusy(true)
+    setError('')
+
+    try {
+      await resetWorkspaceData()
+      onClose()
+    } catch (resetError) {
+      setError(resetError instanceof Error ? resetError.message : 'Could not reset workspace.')
+      setBusy(false)
+    }
+  }
+
+  return (
+    <ModalShell
+      titleId="reset-workspace-title"
+      kicker="Guarded workspace action"
+      title="Reset Workspace Data"
+      icon={ShieldAlert}
+      onClose={onClose}
+      maxWidth="max-w-copy"
+    >
+      <div className="mt-md space-y-md">
+        <div className="rounded-md border border-danger/30 bg-danger/10 p-md text-caption text-danger">
+          This permanently deletes every building, unit, payment, and expense in this portfolio
+          {user ? ' from Supabase' : ' from this session'}. Use it to clear sample data before
+          onboarding real apartments. This cannot be undone.
+        </div>
+
+        <div>
+          <label htmlFor="reset-confirmation" className="text-caption text-text-muted">
+            Type <span className="font-mono text-danger">RESET</span> to confirm
+          </label>
+          <input
+            id="reset-confirmation"
+            value={confirmation}
+            onChange={(event) => {
+              setConfirmation(event.target.value)
+              setError('')
+            }}
+            autoComplete="off"
+            placeholder="RESET"
+            autoFocus
+            className={`${modalInputClass()} font-mono uppercase`}
+          />
+        </div>
+
+        {error ? <p className="text-caption text-danger">{error}</p> : null}
+
+        <div className="flex flex-col-reverse gap-sm border-t border-border pt-md sm:flex-row sm:justify-end">
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() => {
+              void handleReset()
+            }}
+            disabled={confirmation !== 'RESET' || busy}
+            className="border border-danger bg-danger text-primary-contrast hover:bg-danger/90 disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+          >
+            <ShieldAlert className="size-4" aria-hidden="true" />
+            {busy ? 'Resetting…' : 'Delete Workspace Data'}
+          </Button>
+        </div>
+      </div>
+    </ModalShell>
+  )
+}
+
 export function LandlordDashboard() {
   const {
     activeWorkspace,
@@ -758,10 +1290,11 @@ export function LandlordDashboard() {
     inspectUnitId,
     clearInspectUnit,
     selectProperty,
-    clearSamplePortfolio,
     user,
     isSyncing,
     syncError,
+    activeBuildingId,
+    lockToCaretakerMode,
   } = useKodi()
   const [filter, setFilter] = useState<UnitFilter>('all')
   const [ledgerTab, setLedgerTab] = useState<LedgerTab>('units')
@@ -769,12 +1302,14 @@ export function LandlordDashboard() {
   const [ledgerOpen, setLedgerOpen] = useState(false)
   const [expenseModalOpen, setExpenseModalOpen] = useState(false)
   const [addBuildingOpen, setAddBuildingOpen] = useState(false)
+  const [bulkUnitsOpen, setBulkUnitsOpen] = useState(false)
+  const [pinModalOpen, setPinModalOpen] = useState(false)
+  const [resetWorkspaceOpen, setResetWorkspaceOpen] = useState(false)
+  const [linkCopied, setLinkCopied] = useState(false)
   const [unitModal, setUnitModal] = useState<{ open: boolean; unitId: string | null }>({
     open: false,
     unitId: null,
   })
-  const [resetConfirm, setResetConfirm] = useState(false)
-  const [resetBusy, setResetBusy] = useState(false)
   const [billingCycleOpen, setBillingCycleOpen] = useState(false)
 
   const drawerUnitId = selectedUnitId ?? inspectUnitId
@@ -835,18 +1370,6 @@ export function LandlordDashboard() {
     }
   }
 
-  async function handleResetSampleData() {
-    if (!resetConfirm) {
-      setResetConfirm(true)
-      return
-    }
-
-    setResetBusy(true)
-    await clearSamplePortfolio()
-    setResetBusy(false)
-    setResetConfirm(false)
-  }
-
   const noiTone =
     metrics.netOperatingIncome > 0
       ? 'success'
@@ -901,32 +1424,52 @@ export function LandlordDashboard() {
             </StatusBadge>
             <button
               type="button"
+              onClick={() => {
+                void copyText(caretakerUrl(activeBuildingId)).then(() => {
+                  setLinkCopied(true)
+                  window.setTimeout(() => setLinkCopied(false), 2000)
+                })
+              }}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              {linkCopied ? (
+                <Check className="size-3" aria-hidden="true" />
+              ) : (
+                <Copy className="size-3" aria-hidden="true" />
+              )}
+              {linkCopied ? 'Caretaker Link Copied' : 'Copy Caretaker Link'}
+            </button>
+            <button
+              type="button"
+              onClick={lockToCaretakerMode}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              <Lock className="size-3" aria-hidden="true" />
+              Lock to Caretaker Mode
+            </button>
+            <button
+              type="button"
+              onClick={() => setPinModalOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              <KeyRound className="size-3" aria-hidden="true" />
+              Landlord PIN
+            </button>
+            <button
+              type="button"
+              onClick={() => setResetWorkspaceOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-danger/40 bg-danger/5 px-sm py-xs text-caption text-danger hover:border-danger hover:bg-danger/10"
+            >
+              <ShieldAlert className="size-3" aria-hidden="true" />
+              Reset Workspace Data
+            </button>
+            <button
+              type="button"
               onClick={() => setBillingCycleOpen(true)}
               className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
             >
               <CalendarDays className="size-3" aria-hidden="true" />
               Close Month & Roll Over
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void handleResetSampleData()
-              }}
-              onBlur={() => setResetConfirm(false)}
-              disabled={resetBusy}
-              aria-label={
-                resetConfirm
-                  ? 'Confirm resetting sample portfolio data'
-                  : 'Reset sample portfolio data'
-              }
-              className={`focus-ring inline-flex items-center gap-xs rounded-full border px-sm py-xs text-caption disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)] ${
-                resetConfirm
-                  ? 'border-danger bg-danger/10 text-danger'
-                  : 'border-border bg-surface text-text-muted hover:border-danger/50 hover:text-danger'
-              }`}
-            >
-              <RotateCcw className="size-3" aria-hidden="true" />
-              {resetBusy ? 'Clearing…' : resetConfirm ? 'Confirm Reset?' : 'Reset Sample Data'}
             </button>
             <Pulse>
               <StatusBadge tone={metrics.totalArrears > 0 ? 'danger' : 'success'}>
@@ -1176,6 +1719,14 @@ export function LandlordDashboard() {
                 >
                   <Plus className="size-4" aria-hidden="true" />
                   Add Unit
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => setBulkUnitsOpen(true)}
+                  className="shrink-0"
+                >
+                  <Layers className="size-4" aria-hidden="true" />
+                  Bulk Add Units
                 </Button>
               </div>
             </div>
@@ -1464,6 +2015,18 @@ export function LandlordDashboard() {
           <BillingCycleModal
             key="billing-cycle-modal"
             onClose={() => setBillingCycleOpen(false)}
+          />
+        ) : null}
+        {bulkUnitsOpen ? (
+          <BulkAddUnitsModal key="bulk-units-modal" onClose={() => setBulkUnitsOpen(false)} />
+        ) : null}
+        {pinModalOpen ? (
+          <CaretakerPinModal key="caretaker-pin-modal" onClose={() => setPinModalOpen(false)} />
+        ) : null}
+        {resetWorkspaceOpen ? (
+          <ResetWorkspaceModal
+            key="reset-workspace-modal"
+            onClose={() => setResetWorkspaceOpen(false)}
           />
         ) : null}
       </AnimatePresence>

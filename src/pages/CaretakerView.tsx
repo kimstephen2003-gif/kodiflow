@@ -7,15 +7,19 @@ import {
   CircleCheck,
   CircleX,
   CloudOff,
+  Copy,
   Droplets,
   Gauge,
   House,
   Image,
+  KeyRound,
+  Lock,
   MapPin,
   Plus,
   Receipt,
   RotateCcw,
   Trash2,
+  X,
   Zap,
   ZoomIn,
   type LucideIcon,
@@ -734,11 +738,155 @@ function UnitsPanel() {
   )
 }
 
+function LandlordUnlockModal({ onClose }: { onClose: () => void }) {
+  const { unlockLandlordAccess } = useKodi()
+  const [pin, setPin] = useState('')
+  const [error, setError] = useState('')
+
+  function handleUnlock() {
+    if (unlockLandlordAccess(pin)) {
+      onClose()
+      return
+    }
+
+    setError('Incorrect PIN. Ask the landlord for the 4-digit unlock code.')
+    setPin('')
+  }
+
+  return (
+    <div className="fixed inset-0 z-[75] flex items-center justify-center p-md">
+      <motion.button
+        type="button"
+        aria-label="Close landlord unlock dialog"
+        onClick={onClose}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.18 }}
+        className="absolute inset-0 bg-background/80"
+      />
+      <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="landlord-unlock-title"
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 10 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+        className="pulse-box relative w-full max-w-mobile rounded-lg border border-border bg-surface p-lg shadow-elevated"
+      >
+        <div className="flex items-start justify-between gap-sm border-b border-border pb-md">
+          <div className="flex items-center gap-sm">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent-text">
+              <KeyRound className="size-5" aria-hidden="true" />
+            </span>
+            <div>
+              <p className="text-caption uppercase tracking-wide text-primary">
+                Caretaker access lock
+              </p>
+              <h2 id="landlord-unlock-title" className="mt-xs text-section text-primary">
+                Landlord Unlock
+              </h2>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close landlord unlock dialog"
+            className="focus-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-background hover:text-text"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="mt-md space-y-md">
+          <p className="text-body text-text-muted">
+            Enter the 4-digit landlord PIN to restore the full dashboard, cashflow KPIs, and
+            billing controls.
+          </p>
+          <div>
+            <label htmlFor="landlord-unlock-pin" className="text-caption text-text-muted">
+              Landlord PIN
+            </label>
+            <input
+              id="landlord-unlock-pin"
+              value={pin}
+              onChange={(event) => {
+                setPin(event.target.value.replace(/\D/g, '').slice(0, 4))
+                setError('')
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  handleUnlock()
+                }
+              }}
+              inputMode="numeric"
+              autoComplete="off"
+              autoFocus
+              maxLength={4}
+              placeholder="••••"
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'landlord-unlock-error' : undefined}
+              className={`focus-ring mt-xs w-full rounded-sm border bg-background px-sm py-sm text-center font-mono text-kpi tracking-[0.5em] text-text placeholder:text-text-muted ${
+                error
+                  ? 'border-danger hover:border-danger focus-ring-danger'
+                  : 'border-border hover:border-secondary/40'
+              }`}
+            />
+          </div>
+
+          {error ? (
+            <p id="landlord-unlock-error" className="text-caption text-danger">
+              {error}
+            </p>
+          ) : null}
+
+          <div className="flex flex-col-reverse gap-sm border-t border-border pt-md sm:flex-row sm:justify-end">
+            <Button variant="secondary" onClick={onClose}>
+              Stay in Field Mode
+            </Button>
+            <Button
+              onClick={handleUnlock}
+              disabled={pin.length !== 4}
+              className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+            >
+              <KeyRound className="size-4" aria-hidden="true" />
+              Unlock Dashboard
+            </Button>
+          </div>
+        </div>
+      </motion.div>
+    </div>
+  )
+}
+
 export function CaretakerView() {
-  const { activeWorkspace, activeProperty, selectProperty, user, isSyncing, syncError } =
-    useKodi()
+  const {
+    activeWorkspace,
+    activeProperty,
+    selectProperty,
+    user,
+    isSyncing,
+    syncError,
+    activeBuildingId,
+  } = useKodi()
   const [tab, setTab] = useState<FieldTab>('meters')
   const [utility, setUtility] = useState<UtilityType>('water')
+  const [unlockOpen, setUnlockOpen] = useState(false)
+  const [linkCopied, setLinkCopied] = useState(false)
+
+  function handleCopyLink() {
+    const url = `${window.location.origin}/?mode=caretaker&building=${activeBuildingId}`
+
+    if (!navigator.clipboard?.writeText) {
+      return
+    }
+
+    void navigator.clipboard.writeText(url).then(() => {
+      setLinkCopied(true)
+      window.setTimeout(() => setLinkCopied(false), 2000)
+    })
+  }
 
   return (
     <div className="py-0 sm:px-md sm:py-xl">
@@ -791,6 +939,33 @@ export function CaretakerView() {
                 <Building2 className="size-4" aria-hidden="true" />
               </span>
             )}
+          </div>
+
+          <div className="mt-sm flex flex-wrap items-center gap-xs border-t border-border pt-sm">
+            <StatusBadge tone="accent">
+              <Lock className="size-3" aria-hidden="true" />
+              Field mode
+            </StatusBadge>
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              {linkCopied ? (
+                <Check className="size-3" aria-hidden="true" />
+              ) : (
+                <Copy className="size-3" aria-hidden="true" />
+              )}
+              {linkCopied ? 'Link Copied' : 'Copy Caretaker Link'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setUnlockOpen(true)}
+              className="focus-ring ml-auto inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              <KeyRound className="size-3" aria-hidden="true" />
+              Landlord Unlock
+            </button>
           </div>
 
           {syncError ? (
@@ -848,6 +1023,12 @@ export function CaretakerView() {
           })}
         </nav>
       </div>
+
+      <AnimatePresence>
+        {unlockOpen ? (
+          <LandlordUnlockModal key="landlord-unlock" onClose={() => setUnlockOpen(false)} />
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }

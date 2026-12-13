@@ -56,10 +56,11 @@ export function Navbar() {
     user,
     openAuthModal,
     signOut,
+    caretakerLocked,
   } = useKodi()
   const [ownerMenuOpen, setOwnerMenuOpen] = useState(false)
   const ownerMenuRef = useRef<HTMLDivElement>(null)
-  const roleDisabled = activePage === 'showcase'
+  const roleDisabled = activePage === 'showcase' || caretakerLocked
   const { scrollY } = useScroll()
   const [condensed, setCondensed] = useState(false)
 
@@ -123,14 +124,21 @@ export function Navbar() {
         </div>
 
         <div className="flex shrink-0 items-center whitespace-nowrap">
-          <SegmentedControl<NavView>
-            ariaLabel="Workspace view"
-            value={activePage}
-            options={viewOptions}
-            onChange={setActivePage}
-            labelVisibility="lg"
-            layoutId="navbar-view-pill"
-          />
+          {caretakerLocked ? (
+            <span className="inline-flex items-center gap-xs rounded-full border border-accent/40 bg-accent-soft px-sm py-xs text-caption text-accent-text">
+              <KeyRound className="size-3" aria-hidden="true" />
+              Caretaker access
+            </span>
+          ) : (
+            <SegmentedControl<NavView>
+              ariaLabel="Workspace view"
+              value={activePage}
+              options={viewOptions}
+              onChange={setActivePage}
+              labelVisibility="lg"
+              layoutId="navbar-view-pill"
+            />
+          )}
         </div>
 
         <div className="flex min-w-0 items-center justify-end gap-2">
@@ -208,7 +216,7 @@ export function Navbar() {
           </div>
 
           <div
-            className="shrink-0 whitespace-nowrap"
+            className={`shrink-0 whitespace-nowrap ${caretakerLocked ? 'hidden' : ''}`}
             title={
               roleDisabled
                 ? 'Switch to Live Workspace to preview roles'

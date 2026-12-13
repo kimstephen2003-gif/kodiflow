@@ -24,6 +24,8 @@ import type {
   AddUnitInput,
   BillingCycleSummary,
   BillingMode,
+  BulkUnitInput,
+  BulkUnitResult,
   CreateWorkspaceInput,
   Expense,
   ExpenseCategory,
@@ -55,6 +57,12 @@ export interface KodiContextValue {
   setActivePage: (page: NavView) => void
   activeRole: Role
   setActiveRole: (role: Role) => void
+  caretakerLocked: boolean
+  lockToCaretakerMode: () => void
+  unlockLandlordAccess: (pin: string) => boolean
+  caretakerPin: string
+  updateCaretakerPin: (pin: string) => void
+  activeBuildingId: string
   theme: Theme
   toggleTheme: () => void
   workspaces: Workspace[]
@@ -92,10 +100,12 @@ export interface KodiContextValue {
   updateUnitStatus: (unitId: string, status: UnitStatus) => void
   addProperty: (input: AddPropertyInput) => Property
   addUnit: (input: AddUnitInput) => Unit
+  bulkAddUnits: (input: BulkUnitInput) => BulkUnitResult
   updateUnit: (unitId: string, input: UpdateUnitInput) => void
   vacateUnit: (unitId: string) => void
   deleteUnit: (unitId: string) => void
   clearSamplePortfolio: () => Promise<void>
+  resetWorkspaceData: () => Promise<void>
   session: Session | null
   user: User | null
   isAuthModalOpen: boolean
@@ -127,6 +137,82 @@ function slugify(value: string): string {
 export type MeterPhotoMap = Record<string, MeterPhotoProof>
 
 const METER_PHOTOS_STORAGE_KEY = 'kodiflow.meter-photos.v1'
+const CARETAKER_PIN_STORAGE_KEY = 'kodiflow.caretaker-pin.v1'
+const CARETAKER_LOCK_STORAGE_KEY = 'kodiflow.caretaker-lock.v1'
+const DEFAULT_CARETAKER_PIN = '1234'
+
+function normalizePin(value: string): string | null {
+  const pin = value.trim()
+  return /^\d{4}$/.test(pin) ? pin : null
+}
+
+function readStoredCaretakerPin(): string {
+  if (typeof window === 'undefined') {
+    return DEFAULT_CARETAKER_PIN
+  }
+
+  try {
+    const raw = window.localStorage.getItem(CARETAKER_PIN_STORAGE_KEY)
+    return (raw && normalizePin(raw)) || DEFAULT_CARETAKER_PIN
+  } catch {
+    return DEFAULT_CARETAKER_PIN
+  }
+}
+
+function persistCaretakerPin(pin: string): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    window.localStorage.setItem(CARETAKER_PIN_STORAGE_KEY, pin)
+  } catch {
+    // The PIN stays in memory when storage is unavailable.
+  }
+}
+
+function readInitialLockState(): boolean {
+  if (typeof window === 'undefined') {
+    return false
+  }
+
+  const params = new URLSearchParams(window.location.search)
+
+  if (params.get('mode') === 'caretaker') {
+    return true
+  }
+
+  try {
+    return window.localStorage.getItem(CARETAKER_LOCK_STORAGE_KEY) === 'locked'
+  } catch {
+    return false
+  }
+}
+
+function persistLockState(locked: boolean): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    if (locked) {
+      window.localStorage.setItem(CARETAKER_LOCK_STORAGE_KEY, 'locked')
+    } else {
+      window.localStorage.removeItem(CARETAKER_LOCK_STORAGE_KEY)
+    }
+  } catch {
+    // Lock state stays in memory when storage is unavailable.
+  }
+}
+
+function readInitialBuildingId(): string | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  const params = new URLSearchParams(window.location.search)
+  return params.get('building')
+}
 
 function meterPhotoKey(unitId: string, utility: UtilityType): string {
   return `${unitId}:${utility}`
@@ -882,8 +968,15 @@ async function fetchCloudSnapshot(
 /* ------------------------------------------------------------------ */
 
 export function KodiProvider({ children }: { children: ReactNode }) {
-  const [activePage, setActivePage] = useState<NavView>('showcase')
-  const [activeRole, setActiveRole] = useState<Role>('landlord')
+  const initialBuildingIdRef = useRef<string | null>(readInitialBuildingId())
+  const [activePage, setActivePage] = useState<NavView>(
+    readInitialLockState() ? 'workspace' : 'showcase',
+  )
+  const [activeRole, setActiveRoleState] = useState<Role>(
+    readInitialLockState() ? 'caretaker' : 'landlord',
+  )
+  const [caretakerLocked, setCaretakerLocked] = useState<boolean>(readInitialLockState)
+  const [caretakerPin, setCaretakerPin] = useState<string>(readStoredCaretakerPin)
   const [theme, setTheme] = useState<Theme>('light')
   const [workspaces, setWorkspaces] = useState<Workspace[]>(INITIAL_WORKSPACES)
   const [payments, setPayments] = useState<Payment[]>(INITIAL_PAYMENTS)
@@ -983,6 +1076,27 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    persistLockState(caretakerLocked)
+  }, [caretakerLocked])
+
+  useEffect(() => {
+    const buildingId = initialBuildingIdRef.current
+
+    if (!buildingId || workspaces.length === 0) {
+      return
+    }
+
+    for (const workspace of workspaces) {
+      if (workspace.properties.some((property) => property.id === buildingId)) {
+        setActiveWorkspaceId(workspace.id)
+        setActivePropertyId(buildingId)
+        initialBuildingIdRef.current = null
+        return
+      }
+    }
+  }, [workspaces])
 
   useEffect(() => {
     persistMeterPhotos(meterPhotos)
@@ -1092,6 +1206,69 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
   const toggleTheme = useCallback(() => {
     setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+  }, [])
+
+  const setActiveRole = useCallback(
+    (role: Role) => {
+      if (caretakerLocked) {
+        return
+      }
+
+      setActiveRoleState(role)
+    },
+    [caretakerLocked],
+  )
+
+  const lockToCaretakerMode = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      url.searchParams.set('mode', 'caretaker')
+
+      if (activePropertyId) {
+        url.searchParams.set('building', activePropertyId)
+      }
+
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+    }
+
+    setCaretakerLocked(true)
+    setActiveRoleState('caretaker')
+    setActivePage('workspace')
+  }, [activePropertyId])
+
+  const unlockLandlordAccess = useCallback(
+    (pin: string): boolean => {
+      if (normalizePin(pin) !== caretakerPin) {
+        return false
+      }
+
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href)
+
+        if (url.searchParams.has('mode') || url.searchParams.has('building')) {
+          url.searchParams.delete('mode')
+          url.searchParams.delete('building')
+          window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+        }
+      }
+
+      setCaretakerLocked(false)
+      setActiveRoleState('landlord')
+      setActivePage('workspace')
+      return true
+    },
+    [caretakerPin],
+  )
+
+  const updateCaretakerPin = useCallback((pin: string) => {
+    const normalized = normalizePin(pin)
+
+    if (!normalized) {
+      throw new Error('The caretaker PIN must be exactly 4 digits.')
+    }
+
+    setCaretakerPin(normalized)
+    persistCaretakerPin(normalized)
   }, [])
 
   const openAuthModal = useCallback((mode: AuthMode = 'signin') => {
@@ -1900,6 +2077,138 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     [activeProperty, user, workspaces],
   )
 
+  const bulkAddUnits = useCallback(
+    (input: BulkUnitInput): BulkUnitResult => {
+      if (!activeProperty.id) {
+        throw new Error('Add a building before adding units.')
+      }
+
+      const blockPrefix = input.blockPrefix.trim().toUpperCase()
+
+      if (!blockPrefix) {
+        throw new Error('Block / floor prefix is required.')
+      }
+
+      if (
+        !Number.isInteger(input.startNumber) ||
+        !Number.isInteger(input.endNumber) ||
+        input.startNumber < 1 ||
+        input.endNumber < input.startNumber
+      ) {
+        throw new Error('Enter a valid number range (end must be at least the start).')
+      }
+
+      if (input.endNumber - input.startNumber + 1 > 200) {
+        throw new Error('Create at most 200 units at a time.')
+      }
+
+      if (!Number.isFinite(input.rentAmount) || input.rentAmount < 0) {
+        throw new Error('Monthly base rent must be zero or greater.')
+      }
+
+      if (!Number.isFinite(input.garbageFeeMonthly) || input.garbageFeeMonthly < 0) {
+        throw new Error('Monthly garbage fee must be zero or greater.')
+      }
+
+      const existingNumbers = new Set(
+        activeProperty.units.map((unit) => unit.unitNumber.toUpperCase()),
+      )
+      const pendingNumbers = new Set<string>()
+      const created: Unit[] = []
+      const skipped: string[] = []
+
+      for (let index = input.startNumber; index <= input.endNumber; index += 1) {
+        const unitNumber = `${blockPrefix}${index}`
+
+        if (existingNumbers.has(unitNumber) || pendingNumbers.has(unitNumber)) {
+          skipped.push(unitNumber)
+          continue
+        }
+
+        pendingNumbers.add(unitNumber)
+        created.push({
+          id: createId('unit'),
+          unitNumber,
+          floor: deriveFloor(unitNumber),
+          type: input.type?.trim() || 'Bedsitter',
+          rentAmount: Math.round(input.rentAmount * 100) / 100,
+          status: 'vacant',
+          tenantName: null,
+          tenantPhone: null,
+          moveInDate: null,
+          depositAmount: 0,
+          waterMeterPrevious: 0,
+          waterMeterCurrent: 0,
+          electricityMeterPrevious: 0,
+          electricityMeterCurrent: 0,
+          meterPhotoVerified: false,
+          meterReadingAt: null,
+          arrears: 0,
+        })
+      }
+
+      if (created.length === 0) {
+        return { created, skipped }
+      }
+
+      const propertyId = activeProperty.id
+      const previousWorkspaces = workspaces
+
+      setWorkspaces((current) =>
+        updateProperty(current, propertyId, (property) => ({
+          ...property,
+          garbageFeeMonthly: input.garbageFeeMonthly,
+          electricityBillingMode: input.billingMode === 'flat' ? 'fixed' : 'metered',
+          fixedElectricityFee:
+            input.billingMode === 'flat'
+              ? Math.max(0, input.flatElectricityFee ?? property.fixedElectricityFee ?? 0)
+              : null,
+          units: [...property.units, ...created],
+        })),
+      )
+
+      if (supabase && user) {
+        const client = supabase
+        const userId = user.id
+
+        void (async () => {
+          const { error } = await client.from('units').insert(
+            created.map((unit) => ({
+              id: unit.id,
+              user_id: userId,
+              property_id: propertyId,
+              unit_number: unit.unitNumber,
+              floor: unit.floor,
+              type: unit.type,
+              rent_amount: unit.rentAmount,
+              status: unit.status,
+              tenant_name: unit.tenantName,
+              tenant_phone: unit.tenantPhone,
+              move_in_date: unit.moveInDate,
+              deposit_amount: unit.depositAmount,
+              water_meter_previous: unit.waterMeterPrevious,
+              water_meter_current: unit.waterMeterCurrent,
+              electricity_meter_previous: unit.electricityMeterPrevious,
+              electricity_meter_current: unit.electricityMeterCurrent,
+              meter_photo_verified: unit.meterPhotoVerified,
+              meter_reading_at: unit.meterReadingAt,
+              amount_paid: 0,
+              arrears: unit.arrears,
+            })),
+          )
+
+          if (error) {
+            setWorkspaces(previousWorkspaces)
+            setSyncError(`Bulk units could not be saved: ${error.message}`)
+          }
+        })()
+      }
+
+      return { created, skipped }
+    },
+    [activeProperty, user, workspaces],
+  )
+
   const updateUnitDetails = useCallback(
     (unitId: string, input: UpdateUnitInput) => {
       const existing = findUnit(workspaces, unitId)
@@ -2348,11 +2657,92 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     workspaces,
   ])
 
+  const resetWorkspaceData = useCallback(async () => {
+    if (!supabase || !user) {
+      clearedPortfolioRef.current = true
+      clearedUserIdRef.current = null
+      setWorkspaces([])
+      setPayments([])
+      setExpenses([])
+      setOpeningArrears({})
+      setActiveWorkspaceId('')
+      setActivePropertyId('')
+      setInspectUnitId(null)
+      setSyncError(null)
+      return
+    }
+
+    const client = supabase
+    const userId = user.id
+    const { data: propertyData, error: propertyFetchError } = await client
+      .from('properties')
+      .select('id')
+      .eq('user_id', userId)
+
+    if (propertyFetchError) {
+      setSyncError(`Workspace could not be reset: ${propertyFetchError.message}`)
+      throw new Error(propertyFetchError.message)
+    }
+
+    const propertyIds = ((propertyData ?? []) as { id: string }[]).map((row) => row.id)
+
+    if (propertyIds.length > 0) {
+      const [unitsResult, paymentsResult, expensesResult] = await Promise.all([
+        client.from('units').delete().in('property_id', propertyIds),
+        client.from('payments').delete().in('property_id', propertyIds),
+        client.from('expenses').delete().in('property_id', propertyIds),
+      ])
+      const cleanupError = unitsResult.error ?? paymentsResult.error ?? expensesResult.error
+
+      if (cleanupError) {
+        setSyncError(`Workspace could not be reset: ${cleanupError.message}`)
+        throw new Error(cleanupError.message)
+      }
+    }
+
+    const { error: propertyDeleteError } = await client
+      .from('properties')
+      .delete()
+      .eq('user_id', userId)
+
+    if (propertyDeleteError) {
+      setSyncError(`Workspace could not be reset: ${propertyDeleteError.message}`)
+      throw new Error(propertyDeleteError.message)
+    }
+
+    const { error: accountDeleteError } = await client
+      .from('owner_accounts')
+      .delete()
+      .eq('user_id', userId)
+
+    if (accountDeleteError) {
+      setSyncError(`Workspace could not be reset: ${accountDeleteError.message}`)
+      throw new Error(accountDeleteError.message)
+    }
+
+    clearedPortfolioRef.current = true
+    clearedUserIdRef.current = userId
+    setWorkspaces([])
+    setPayments([])
+    setExpenses([])
+    setOpeningArrears({})
+    setActiveWorkspaceId('')
+    setActivePropertyId('')
+    setInspectUnitId(null)
+    setSyncError(null)
+  }, [user])
+
   const value: KodiContextValue = {
     activePage,
     setActivePage,
     activeRole,
     setActiveRole,
+    caretakerLocked,
+    lockToCaretakerMode,
+    unlockLandlordAccess,
+    caretakerPin,
+    updateCaretakerPin,
+    activeBuildingId: activeProperty.id,
     theme,
     toggleTheme,
     workspaces,
@@ -2385,10 +2775,12 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     updateUnitStatus,
     addProperty,
     addUnit,
+    bulkAddUnits,
     updateUnit: updateUnitDetails,
     vacateUnit,
     deleteUnit: deleteUnitById,
     clearSamplePortfolio,
+    resetWorkspaceData,
     session,
     user,
     isAuthModalOpen,

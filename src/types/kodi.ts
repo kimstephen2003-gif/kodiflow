@@ -186,6 +186,22 @@ export interface AddUnitInput {
   electricityMeterOpening?: number
 }
 
+export interface BulkUnitInput {
+  blockPrefix: string
+  startNumber: number
+  endNumber: number
+  rentAmount: number
+  garbageFeeMonthly: number
+  billingMode: 'metered' | 'flat'
+  flatElectricityFee?: number
+  type?: string
+}
+
+export interface BulkUnitResult {
+  created: Unit[]
+  skipped: string[]
+}
+
 export interface UpdateUnitInput {
   unitNumber?: string
   floor?: number
