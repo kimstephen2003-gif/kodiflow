@@ -1,0 +1,1472 @@
+import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import {
+  ArrowUpRight,
+  Bell,
+  Building2,
+  CalendarDays,
+  CircleDollarSign,
+  Cloud,
+  CloudOff,
+  Droplets,
+  Gauge,
+  MapPin,
+  Plus,
+  Receipt,
+  RotateCcw,
+  ScrollText,
+  TrendingUp,
+  Users,
+  Wallet,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
+import { AnimatedNumber } from '../components/AnimatedNumber'
+import { Breathing, Pulse, Swing, fading, fadingStagger } from '../components/AttentionSeekers'
+import { AddPropertyModal } from '../components/AddPropertyModal'
+import { BillingCycleModal } from '../components/BillingCycleModal'
+import { Button } from '../components/Button'
+import { ConfirmDeleteButton } from '../components/ConfirmDeleteButton'
+import { ExpenseFormModal } from '../components/ExpenseFormModal'
+import { InvoiceDrawer } from '../components/InvoiceDrawer'
+import { PortfolioLedgerModal } from '../components/PortfolioLedgerModal'
+import { ScrollReveal, TiltSpotlightCard } from '../components/MotionPrimitives'
+import { StatusBadge, type BadgeTone } from '../components/StatusBadge'
+import { UnitFormModal } from '../components/UnitFormModal'
+import { useKodi } from '../context/KodiContext'
+import { formatDate, formatKes, getInitials } from '../lib/format'
+import type {
+  Expense,
+  ExpenseCategory,
+  InvoiceStatus,
+  MonthlyTrend,
+  Payment,
+  Property,
+  UnitBilling,
+} from '../types/kodi'
+
+type UnitFilter = 'all' | 'occupied' | 'vacant' | 'arrears'
+type LedgerTab = 'units' | 'expenses'
+type KpiTone = 'primary' | 'success' | 'warning' | 'danger' | 'accent'
+
+const pillSpring = { type: 'spring', stiffness: 420, damping: 34 } as const
+
+const unitFilters: { value: UnitFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'occupied', label: 'Occupied' },
+  { value: 'vacant', label: 'Vacant' },
+  { value: 'arrears', label: 'Arrears' },
+]
+
+const kpiToneClasses: Record<KpiTone, string> = {
+  primary: 'bg-primary/10 text-primary',
+  success: 'bg-success/10 text-success',
+  warning: 'bg-warning/10 text-warning',
+  danger: 'bg-danger/10 text-danger',
+  accent: 'bg-accent-soft text-accent-text',
+}
+
+const expenseCategoryLabels: Record<ExpenseCategory, string> = {
+  utilities: 'Utilities',
+  repairs: 'Repairs',
+  security: 'Security',
+  management: 'Management',
+  salaries: 'Salaries',
+  garbage: 'Garbage',
+  taxes: 'Taxes',
+  other: 'Other',
+}
+
+const expenseCategoryTones: Record<ExpenseCategory, BadgeTone> = {
+  utilities: 'warning',
+  repairs: 'danger',
+  security: 'accent',
+  management: 'neutral',
+  salaries: 'success',
+  garbage: 'warning',
+  taxes: 'danger',
+  other: 'neutral',
+}
+
+function unitStatusMeta(billing: UnitBilling): { label: string; tone: BadgeTone } {
+  if (billing.unit.status !== 'occupied') {
+    return { label: 'Vacant', tone: 'neutral' }
+  }
+
+  const tone: Record<InvoiceStatus, BadgeTone> = {
+    Paid: 'success',
+    Partial: 'warning',
+    Unpaid: 'warning',
+    Overdue: 'danger',
+  }
+
+  return { label: billing.status, tone: tone[billing.status] }
+}
+
+function electricityRuleLabel(mode: string, rate: number | null, fee: number | null): string {
+  if (mode === 'direct_token') {
+    return 'Direct KPLC Tokens'
+  }
+
+  if (mode === 'fixed') {
+    return `Fixed Flat Fee · ${formatKes(fee ?? 0)}/month`
+  }
+
+  return `Sub-Metered · ${formatKes(rate ?? 0)}/kWh`
+}
+
+const monthFormatter = new Intl.DateTimeFormat('en-KE', { month: 'short', year: 'numeric' })
+
+function monthKey(value: string): string | null {
+  const date = new Date(value)
+
+  if (Number.isNaN(date.getTime())) {
+    return null
+  }
+
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+}
+
+function buildLiveTrends(
+  property: Property,
+  payments: Payment[],
+  expenses: Expense[],
+): MonthlyTrend[] {
+  const unitIds = new Set(property.units.map((unit) => unit.id))
+  const buckets = new Map<string, { collected: number; expenses: number }>()
+
+  function bucketFor(key: string) {
+    const existing = buckets.get(key)
+
+    if (existing) {
+      return existing
+    }
+
+    const bucket = { collected: 0, expenses: 0 }
+    buckets.set(key, bucket)
+    return bucket
+  }
+
+  for (const payment of payments) {
+    if (!unitIds.has(payment.unitId)) {
+      continue
+    }
+
+    const key = monthKey(payment.date)
+
+    if (key) {
+      bucketFor(key).collected += payment.amount
+    }
+  }
+
+  for (const expense of expenses) {
+    if (expense.propertyId !== property.id) {
+      continue
+    }
+
+    const key = monthKey(expense.date)
+
+    if (key) {
+      bucketFor(key).expenses += expense.amount
+    }
+  }
+
+  if (buckets.size === 0) {
+    return []
+  }
+
+  const keys = [...buckets.keys()].sort()
+  const [firstYear, firstMonth] = keys[0].split('-').map(Number)
+  const [lastYear, lastMonth] = keys[keys.length - 1].split('-').map(Number)
+  const cursor = new Date(firstYear, firstMonth - 1, 1)
+  const end = new Date(lastYear, lastMonth - 1, 1)
+  const expected = property.units
+    .filter((unit) => unit.status === 'occupied')
+    .reduce((sum, unit) => sum + unit.rentAmount, 0)
+  const trends: MonthlyTrend[] = []
+
+  while (cursor <= end) {
+    const key = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}`
+    const bucket = buckets.get(key) ?? { collected: 0, expenses: 0 }
+
+    trends.push({
+      month: monthFormatter.format(cursor),
+      expected,
+      collected: bucket.collected,
+      expenses: bucket.expenses,
+    })
+    cursor.setMonth(cursor.getMonth() + 1)
+  }
+
+  return trends.slice(-12)
+}
+
+interface KpiCardProps {
+  label: string
+  value: number
+  hint: string
+  icon: LucideIcon
+  tone: KpiTone
+  badge?: ReactNode
+  progress?: number
+  valueClassName?: string
+}
+
+function KpiCard({
+  label,
+  value,
+  hint,
+  icon: Icon,
+  tone,
+  badge,
+  progress,
+  valueClassName = 'text-text',
+}: KpiCardProps) {
+  return (
+    <ScrollReveal className="h-full">
+      <TiltSpotlightCard className="h-full">
+        <article className="spotlight-card pulse-box h-full rounded-md border border-border bg-surface p-lg shadow-card">
+          <div className="flex items-start justify-between gap-sm">
+            <p className="text-label text-text-muted">{label}</p>
+            <span
+              className={`flex size-9 shrink-0 items-center justify-center rounded-md ${kpiToneClasses[tone]}`}
+            >
+              <Icon className="size-4" aria-hidden="true" />
+            </span>
+          </div>
+          <div className="mt-md flex flex-wrap items-center gap-sm">
+            <AnimatedNumber value={value} prefix="KES " className={`text-kpi ${valueClassName}`} />
+            {badge}
+          </div>
+          <p className="mt-xs text-caption text-text-muted">{hint}</p>
+          {typeof progress === 'number' ? (
+            <div
+              className="mt-md h-1.5 overflow-hidden rounded-full bg-surface-subtle"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.min(100, Math.max(0, progress))}
+              aria-label="Rent collected against gross expected"
+            >
+              <div
+                className="h-full rounded-full bg-success"
+                style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
+              />
+            </div>
+          ) : null}
+        </article>
+      </TiltSpotlightCard>
+    </ScrollReveal>
+  )
+}
+
+function IncomeExpenseChart({ trends }: { trends: MonthlyTrend[] }) {
+  const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  const width = 720
+  const height = 260
+  const top = 16
+  const bottom = 32
+  const plotHeight = height - top - bottom
+  const maxValue = Math.max(
+    1,
+    ...trends.flatMap((trend) => [trend.collected, trend.expenses]),
+  )
+  const groupWidth = trends.length > 0 ? width / trends.length : width
+  const barWidth = Math.min(18, groupWidth * 0.26)
+  const activeTrend = activeIndex !== null ? trends[activeIndex] : null
+  const tooltipLeft =
+    activeIndex !== null
+      ? Math.min(70, Math.max(30, ((activeIndex + 0.5) / Math.max(1, trends.length)) * 100))
+      : 50
+
+  if (trends.length === 0) {
+    return (
+      <p className="rounded-md border border-border bg-background p-md text-caption text-text-muted">
+        No monthly trends recorded for this building yet.
+      </p>
+    )
+  }
+
+  return (
+    <div className="relative">
+      {activeTrend ? (
+        <div
+          className="pointer-events-none absolute top-xs z-10 w-48 -translate-x-1/2 rounded-md border border-border bg-surface p-sm shadow-elevated"
+          style={{ left: `${tooltipLeft}%` }}
+        >
+          <p className="text-caption uppercase tracking-wide text-text-muted">
+            {activeTrend.month}
+          </p>
+          <div className="mt-xs space-y-xs font-mono text-caption tabular-nums">
+            <div className="flex items-center justify-between gap-sm">
+              <span className="text-text-muted">Income</span>
+              <span className="text-success">{formatKes(activeTrend.collected)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-sm">
+              <span className="text-text-muted">Expenses</span>
+              <span className="text-secondary">{formatKes(activeTrend.expenses)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-sm border-t border-border pt-xs">
+              <span className="text-text-muted">Net Profit</span>
+              <span
+                className={
+                  activeTrend.collected - activeTrend.expenses >= 0
+                    ? 'text-success'
+                    : 'text-danger'
+                }
+              >
+                {formatKes(activeTrend.collected - activeTrend.expenses)}
+              </span>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="h-64 w-full overflow-visible"
+        role="img"
+        aria-label="Monthly income versus expenses grouped bar chart"
+      >
+        {[0, 0.25, 0.5, 0.75, 1].map((tick) => {
+          const y = top + plotHeight * (1 - tick)
+          return (
+            <line
+              key={tick}
+              x1={0}
+              x2={width}
+              y1={y}
+              y2={y}
+              stroke="var(--color-border)"
+              strokeWidth={1}
+            />
+          )
+        })}
+
+        {trends.map((trend, index) => {
+          const incomeHeight = (trend.collected / maxValue) * plotHeight
+          const expenseHeight = (trend.expenses / maxValue) * plotHeight
+          const center = index * groupWidth + groupWidth / 2
+          const incomeX = center - barWidth - 2
+          const expenseX = center + 2
+          const isActive = activeIndex === index
+
+          return (
+            <g
+              key={`${trend.month}-${index}`}
+              tabIndex={0}
+              aria-label={`${trend.month}: income ${formatKes(trend.collected)}, expenses ${formatKes(trend.expenses)}`}
+              onMouseEnter={() => setActiveIndex(index)}
+              onMouseLeave={() => setActiveIndex(null)}
+              onFocus={() => setActiveIndex(index)}
+              onBlur={() => setActiveIndex(null)}
+              className="focus-ring cursor-default"
+            >
+              <rect
+                x={index * groupWidth}
+                y={0}
+                width={groupWidth}
+                height={height}
+                fill="transparent"
+              />
+              <rect
+                x={incomeX}
+                y={top + plotHeight - incomeHeight}
+                width={barWidth}
+                height={incomeHeight}
+                fill="var(--color-success)"
+                opacity={isActive ? 1 : 0.82}
+              />
+              <rect
+                x={expenseX}
+                y={top + plotHeight - expenseHeight}
+                width={barWidth}
+                height={expenseHeight}
+                fill="var(--color-secondary)"
+                opacity={isActive ? 1 : 0.65}
+              />
+              <text
+                x={center}
+                y={height - 10}
+                textAnchor="middle"
+                fill="var(--color-text-muted)"
+                className="text-caption"
+              >
+                {trend.month.slice(0, 3)}
+              </text>
+            </g>
+          )
+        })}
+      </svg>
+
+      <div className="mt-sm flex flex-wrap items-center gap-md text-caption text-text-muted">
+        <span className="inline-flex items-center gap-xs">
+          <span className="size-2 rounded-full bg-success" aria-hidden="true" />
+          Income
+        </span>
+        <span className="inline-flex items-center gap-xs">
+          <span className="size-2 rounded-full bg-secondary" aria-hidden="true" />
+          Expenses
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function ChartCard({ trends }: { trends: MonthlyTrend[] }) {
+  const { activeProperty } = useKodi()
+
+  return (
+    <motion.div
+      variants={fading}
+      className="pulse-box rounded-md border border-border bg-surface shadow-card lg:col-span-8"
+    >
+      <div className="flex flex-col gap-sm border-b border-border p-lg sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 className="text-section text-primary">Monthly Income vs. Expenses</h2>
+          <p className="mt-xs text-label text-text-muted">
+            {activeProperty.name} · live payments received against logged operating expenses.
+          </p>
+        </div>
+        <StatusBadge tone="accent">
+          <TrendingUp className="size-3" aria-hidden="true" />
+          Live ledger · up to 12 months
+        </StatusBadge>
+      </div>
+      <div className="p-lg">
+        <IncomeExpenseChart trends={trends} />
+      </div>
+    </motion.div>
+  )
+}
+
+function KplcAuditCard() {
+  const { activeProperty, activePropertyMetrics } = useKodi()
+  const directToken = activeProperty.electricityBillingMode === 'direct_token'
+  const bulk = activePropertyMetrics.bulkKplcPaid
+  const tenant = activePropertyMetrics.tenantElecBilled
+  const water = activePropertyMetrics.waterRevenue
+  const combined = tenant + water
+  const combinedRecovery = bulk > 0 ? Math.round((combined / bulk) * 100) : 0
+  const combinedTone: BadgeTone =
+    bulk === 0 ? 'neutral' : combinedRecovery >= 100 ? 'success' : combinedRecovery >= 80 ? 'warning' : 'danger'
+  const combinedBarClass =
+    combinedTone === 'success'
+      ? 'bg-success'
+      : combinedTone === 'warning'
+        ? 'bg-warning'
+        : combinedTone === 'danger'
+          ? 'bg-danger'
+          : 'bg-border'
+  const recovery = bulk > 0 ? Math.round((tenant / bulk) * 100) : 0
+  const variance = tenant - bulk
+  const recoveryTone =
+    recovery >= 100 ? 'success' : recovery >= 80 ? 'warning' : 'danger'
+  const recoveryBarClass =
+    recoveryTone === 'success'
+      ? 'bg-success'
+      : recoveryTone === 'warning'
+        ? 'bg-warning'
+        : 'bg-danger'
+
+  return (
+    <motion.div
+      variants={fading}
+      className="pulse-box rounded-md border border-border bg-surface shadow-card lg:col-span-4"
+    >
+      <div className="flex items-center justify-between gap-sm border-b border-border p-lg">
+        <div>
+          <h2 className="text-section text-primary">KPLC & Water Recovery</h2>
+          <p className="mt-xs text-label text-text-muted">Utility recovery audit</p>
+        </div>
+        <span className="flex size-9 items-center justify-center rounded-md bg-warning/10 text-warning">
+          <Zap className="size-4" aria-hidden="true" />
+        </span>
+      </div>
+
+      <div className="p-lg">
+        {directToken ? (
+          <div className="rounded-md border border-accent/40 bg-surface-subtle p-md">
+            <StatusBadge tone="accent">Direct KPLC Tokens</StatusBadge>
+            <p className="mt-sm text-body text-text-muted">
+              Tenants purchase KPLC prepaid tokens directly. There is no bulk postpaid bill to
+              reconcile for this building.
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-end justify-between gap-sm">
+              <div>
+                <p className="text-caption text-text-muted">Recovery rate</p>
+                <p className="mt-xs font-mono text-kpi tabular-nums text-text">{recovery}%</p>
+              </div>
+              <StatusBadge tone={recoveryTone}>
+                {variance >= 0 ? 'Recovered' : 'Under-recovered'}
+              </StatusBadge>
+            </div>
+
+            <div className="mt-md h-2 overflow-hidden rounded-full bg-surface-subtle">
+              <div
+                className={`h-full rounded-full ${recoveryBarClass}`}
+                style={{ width: `${Math.min(100, Math.max(0, recovery))}%` }}
+              />
+            </div>
+
+            <dl className="mt-md space-y-sm">
+              <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
+                <dt className="text-label text-text-muted">Bulk KPLC paid</dt>
+                <dd className="text-amount text-text">
+                  <AnimatedNumber value={bulk} prefix="KES " />
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
+                <dt className="text-label text-text-muted">Tenant electricity billed</dt>
+                <dd className="text-amount text-text">
+                  <AnimatedNumber value={tenant} prefix="KES " />
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-sm">
+                <dt className="text-label text-text-muted">Variance</dt>
+                <dd
+                  className={`text-amount ${
+                    variance >= 0 ? 'text-success' : 'text-danger'
+                  }`}
+                >
+                  <AnimatedNumber value={Math.abs(variance)} prefix="KES " />{' '}
+                  {variance >= 0 ? 'surplus' : 'unrecovered'}
+                </dd>
+              </div>
+            </dl>
+
+            <p className="mt-md rounded-sm bg-background p-sm text-caption text-text-muted">
+              Review security lighting, common-area load, and meter losses when recovery falls
+              below 100%.
+            </p>
+          </>
+        )}
+
+        <div className="mt-lg border-t border-border pt-md">
+          <div className="flex items-center justify-between gap-sm">
+            <p className="text-caption uppercase tracking-wide text-text-muted">
+              Water & combined utility spread
+            </p>
+            <StatusBadge tone={combinedTone}>{combinedRecovery}%</StatusBadge>
+          </div>
+
+          <div className="mt-md h-2 overflow-hidden rounded-full bg-surface-subtle">
+            <div
+              className={`h-full rounded-full ${combinedBarClass}`}
+              style={{ width: `${Math.min(100, Math.max(0, combinedRecovery))}%` }}
+            />
+          </div>
+
+          <dl className="mt-md space-y-sm">
+            <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
+              <dt className="text-label text-text-muted">Water sub-metered billed</dt>
+              <dd className="text-amount text-text">
+                <AnimatedNumber value={water} prefix="KES " />
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
+              <dt className="text-label text-text-muted">KPLC billed to tenants</dt>
+              <dd className="text-amount text-text">
+                <AnimatedNumber value={tenant} prefix="KES " />
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-sm">
+              <dt className="text-label text-text-muted">Utility expenses logged</dt>
+              <dd className="text-amount text-text">
+                <AnimatedNumber value={bulk} prefix="KES " />
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </motion.div>
+  )
+}
+
+function ArrearsBreakdownCard({
+  onInspectUnit,
+}: {
+  onInspectUnit: (unitId: string) => void
+}) {
+  const { activePropertyMetrics, activeUnitBillings } = useKodi()
+  const metrics = activePropertyMetrics
+  const recovery =
+    metrics.grossExpected > 0
+      ? Math.round((metrics.totalCollected / metrics.grossExpected) * 100)
+      : 0
+  const recoveryTone: BadgeTone =
+    recovery >= 80 ? 'success' : recovery >= 50 ? 'warning' : 'danger'
+  const recoveryBarClass =
+    recovery >= 80 ? 'bg-success' : recovery >= 50 ? 'bg-warning' : 'bg-danger'
+  const unpaidBillings = activeUnitBillings.filter((billing) => billing.balanceDue > 0)
+  const topUnpaid = [...unpaidBillings]
+    .sort((a, b) => b.balanceDue - a.balanceDue)
+    .slice(0, 4)
+  const subMetered = metrics.waterRevenue + metrics.tenantElecBilled
+  const utilityVariance = subMetered - metrics.bulkKplcPaid
+  const utilityRecovery =
+    metrics.bulkKplcPaid > 0 ? Math.round((subMetered / metrics.bulkKplcPaid) * 100) : 0
+  const utilityTone: BadgeTone =
+    metrics.bulkKplcPaid === 0
+      ? 'neutral'
+      : utilityRecovery >= 100
+        ? 'success'
+        : utilityRecovery >= 80
+          ? 'warning'
+          : 'danger'
+  const utilityBarClass =
+    utilityTone === 'success'
+      ? 'bg-success'
+      : utilityTone === 'warning'
+        ? 'bg-warning'
+        : utilityTone === 'danger'
+          ? 'bg-danger'
+          : 'bg-border'
+
+  return (
+    <motion.section
+      variants={fading}
+      initial="hidden"
+      whileInView="show"
+      viewport={{ once: true, amount: 0.2 }}
+      aria-label="Arrears and collection breakdown"
+      className="pulse-box mt-lg rounded-lg border border-border bg-surface shadow-card"
+    >
+      <div className="flex flex-col gap-sm border-b border-border p-lg sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 className="text-section text-primary">Arrears & Collection Breakdown</h2>
+          <p className="mt-xs text-label text-text-muted">
+            Collection recovery, unpaid unit balances, and utility recovery spread.
+          </p>
+        </div>
+        <StatusBadge tone={recoveryTone}>{recovery}% collected</StatusBadge>
+      </div>
+
+      <div className="grid gap-lg p-lg lg:grid-cols-2">
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-sm">
+            <p className="text-label text-text">Collection recovery</p>
+            <span className="text-amount text-text-muted">
+              {formatKes(metrics.totalCollected)} / {formatKes(metrics.grossExpected)}
+            </span>
+          </div>
+          <div className="mt-sm h-2 overflow-hidden rounded-full bg-surface-subtle">
+            <div
+              className={`h-full rounded-full ${recoveryBarClass}`}
+              style={{ width: `${Math.min(100, Math.max(0, recovery))}%` }}
+            />
+          </div>
+          <p className="mt-xs text-caption text-text-muted">
+            {formatKes(metrics.totalArrears)} outstanding across {unpaidBillings.length}{' '}
+            {unpaidBillings.length === 1 ? 'unit' : 'units'}.
+          </p>
+
+          <h3 className="mt-md text-label text-primary">Top unpaid units</h3>
+          {topUnpaid.length > 0 ? (
+            <ul className="mt-sm divide-y divide-border rounded-md border border-border">
+              {topUnpaid.map((billing) => (
+                <li key={billing.unit.id}>
+                  <button
+                    type="button"
+                    onClick={() => onInspectUnit(billing.unit.id)}
+                    aria-label={`Open invoice for unit ${billing.unit.unitNumber}`}
+                    className="focus-ring flex w-full items-center justify-between gap-sm p-sm text-left hover:bg-surface-subtle"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate text-label text-text">
+                        Unit {billing.unit.unitNumber} ·{' '}
+                        {billing.unit.tenantName ?? 'Tenant'}
+                      </span>
+                      <span className="block text-caption text-text-muted">
+                        {billing.status} · billed {formatKes(billing.totalBilled)}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-xs">
+                      <span className="text-amount text-danger">
+                        {formatKes(billing.balanceDue)}
+                      </span>
+                      <ArrowUpRight className="size-3.5 text-text-muted" aria-hidden="true" />
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-sm rounded-md border border-border bg-background p-sm text-caption text-text-muted">
+              No outstanding balances. All units are settled.
+            </p>
+          )}
+        </div>
+
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-sm">
+            <p className="text-label text-text">Utility recovery spread</p>
+            <StatusBadge tone={utilityTone}>{utilityRecovery}% recovered</StatusBadge>
+          </div>
+          <div className="mt-sm h-2 overflow-hidden rounded-full bg-surface-subtle">
+            <div
+              className={`h-full rounded-full ${utilityBarClass}`}
+              style={{ width: `${Math.min(100, Math.max(0, utilityRecovery))}%` }}
+            />
+          </div>
+
+          <dl className="mt-md space-y-sm">
+            <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
+              <dt className="text-label text-text-muted">
+                Water + KPLC billed to tenants
+              </dt>
+              <dd className="text-amount text-text">{formatKes(subMetered)}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
+              <dt className="text-label text-text-muted">Utility expenses logged</dt>
+              <dd className="text-amount text-text">{formatKes(metrics.bulkKplcPaid)}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-sm">
+              <dt className="text-label text-text-muted">Variance</dt>
+              <dd
+                className={`text-amount ${
+                  utilityVariance >= 0 ? 'text-success' : 'text-danger'
+                }`}
+              >
+                {formatKes(utilityVariance)}
+              </dd>
+            </div>
+          </dl>
+
+          <p className="mt-md rounded-sm bg-background p-sm text-caption text-text-muted">
+            Compares sub-metered water and KPLC charges billed to tenants against bulk utility
+            bills logged for this building.
+          </p>
+        </div>
+      </div>
+    </motion.section>
+  )
+}
+
+export function LandlordDashboard() {
+  const {
+    activeWorkspace,
+    activeProperty,
+    activePropertyMetrics,
+    activeUnitBillings,
+    payments,
+    expenses,
+    deleteExpense,
+    inspectUnitId,
+    clearInspectUnit,
+    selectProperty,
+    clearSamplePortfolio,
+    user,
+    isSyncing,
+    syncError,
+  } = useKodi()
+  const [filter, setFilter] = useState<UnitFilter>('all')
+  const [ledgerTab, setLedgerTab] = useState<LedgerTab>('units')
+  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null)
+  const [ledgerOpen, setLedgerOpen] = useState(false)
+  const [expenseModalOpen, setExpenseModalOpen] = useState(false)
+  const [addBuildingOpen, setAddBuildingOpen] = useState(false)
+  const [unitModal, setUnitModal] = useState<{ open: boolean; unitId: string | null }>({
+    open: false,
+    unitId: null,
+  })
+  const [resetConfirm, setResetConfirm] = useState(false)
+  const [resetBusy, setResetBusy] = useState(false)
+  const [billingCycleOpen, setBillingCycleOpen] = useState(false)
+
+  const drawerUnitId = selectedUnitId ?? inspectUnitId
+
+  function closeInvoiceDrawer() {
+    setSelectedUnitId(null)
+    clearInspectUnit()
+  }
+
+  const metrics = activePropertyMetrics
+  const collectedPercent =
+    metrics.grossExpected > 0
+      ? Math.round((metrics.totalCollected / metrics.grossExpected) * 100)
+      : 0
+  const propertyExpenses = expenses
+    .filter((expense) => expense.propertyId === activeProperty.id)
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+  const liveTrends = useMemo(
+    () => buildLiveTrends(activeProperty, payments, expenses),
+    [activeProperty, payments, expenses],
+  )
+
+  const counts = {
+    all: activeUnitBillings.length,
+    occupied: activeUnitBillings.filter((billing) => billing.unit.status === 'occupied')
+      .length,
+    vacant: activeUnitBillings.filter((billing) => billing.unit.status !== 'occupied')
+      .length,
+    arrears: activeUnitBillings.filter((billing) => billing.balanceDue > 0).length,
+  }
+
+  const filteredUnits = activeUnitBillings.filter((billing) => {
+    if (filter === 'occupied') {
+      return billing.unit.status === 'occupied'
+    }
+
+    if (filter === 'vacant') {
+      return billing.unit.status !== 'occupied'
+    }
+
+    if (filter === 'arrears') {
+      return billing.balanceDue > 0
+    }
+
+    return true
+  })
+
+  function openUnit(billing: UnitBilling) {
+    if (billing.unit.status === 'occupied') {
+      setSelectedUnitId(billing.unit.id)
+    }
+  }
+
+  function handleRowKeyDown(event: KeyboardEvent, billing: UnitBilling) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      openUnit(billing)
+    }
+  }
+
+  async function handleResetSampleData() {
+    if (!resetConfirm) {
+      setResetConfirm(true)
+      return
+    }
+
+    setResetBusy(true)
+    await clearSamplePortfolio()
+    setResetBusy(false)
+    setResetConfirm(false)
+  }
+
+  const noiTone =
+    metrics.netOperatingIncome > 0
+      ? 'success'
+      : metrics.netOperatingIncome < 0
+        ? 'danger'
+        : 'primary'
+
+  return (
+    <div className="mx-auto max-w-page px-md py-xl lg:px-lg">
+      <header className="border-b border-border pb-lg">
+        <div className="flex flex-col gap-lg lg:flex-row lg:items-start lg:justify-between">
+          <div className="flex items-start gap-md">
+            <span className="hidden size-12 shrink-0 items-center justify-center rounded-md bg-primary text-section text-primary-contrast shadow-card sm:flex">
+              {getInitials(activeWorkspace.portfolioName)}
+            </span>
+            <div className="min-w-0">
+              <p className="text-caption uppercase tracking-wide text-primary">
+                Landlord command dashboard
+              </p>
+              <h1 className="mt-sm text-title text-primary">{activeWorkspace.portfolioName}</h1>
+              <p className="mt-xs flex flex-wrap items-center gap-sm text-body text-text-muted">
+                <span>{activeWorkspace.ownerName}</span>
+                <span className="inline-flex items-center gap-xs">
+                  <MapPin className="size-3.5" aria-hidden="true" />
+                  {activeWorkspace.location}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-sm">
+            <StatusBadge tone="accent">
+              <Building2 className="size-3" aria-hidden="true" />
+              {activeWorkspace.properties.length}{' '}
+              {activeWorkspace.properties.length === 1 ? 'building' : 'buildings'}
+            </StatusBadge>
+            <StatusBadge tone="neutral">
+              <Users className="size-3" aria-hidden="true" />
+              {activeUnitBillings.length} units in view
+            </StatusBadge>
+            <StatusBadge tone={user ? 'success' : 'neutral'}>
+              {user ? (
+                <Cloud className="size-3" aria-hidden="true" />
+              ) : (
+                <CloudOff className="size-3" aria-hidden="true" />
+              )}
+              {user
+                ? isSyncing
+                  ? 'Syncing…'
+                  : 'Cloud sync'
+                : 'Demo Mode · Sign in to save to cloud'}
+            </StatusBadge>
+            <button
+              type="button"
+              onClick={() => setBillingCycleOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
+            >
+              <CalendarDays className="size-3" aria-hidden="true" />
+              Close Month & Roll Over
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void handleResetSampleData()
+              }}
+              onBlur={() => setResetConfirm(false)}
+              disabled={resetBusy}
+              aria-label={
+                resetConfirm
+                  ? 'Confirm resetting sample portfolio data'
+                  : 'Reset sample portfolio data'
+              }
+              className={`focus-ring inline-flex items-center gap-xs rounded-full border px-sm py-xs text-caption disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)] ${
+                resetConfirm
+                  ? 'border-danger bg-danger/10 text-danger'
+                  : 'border-border bg-surface text-text-muted hover:border-danger/50 hover:text-danger'
+              }`}
+            >
+              <RotateCcw className="size-3" aria-hidden="true" />
+              {resetBusy ? 'Clearing…' : resetConfirm ? 'Confirm Reset?' : 'Reset Sample Data'}
+            </button>
+            <Pulse>
+              <StatusBadge tone={metrics.totalArrears > 0 ? 'danger' : 'success'}>
+                <Swing>
+                  <Bell className="size-3" aria-hidden="true" />
+                </Swing>
+                {formatKes(metrics.totalArrears)} in arrears
+              </StatusBadge>
+            </Pulse>
+          </div>
+        </div>
+
+        <div className="mt-lg flex gap-xs overflow-x-auto pb-xs" role="tablist" aria-label="Buildings">
+          {activeWorkspace.properties.map((property) => {
+            const isActive = property.id === activeProperty.id
+            return (
+              <button
+                key={property.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => {
+                  selectProperty(property.id)
+                  setSelectedUnitId(null)
+                }}
+                className={`focus-ring relative shrink-0 rounded-md border px-md py-sm text-left text-label ${
+                  isActive
+                    ? 'border-primary text-primary-contrast'
+                    : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
+                }`}
+              >
+                {isActive ? (
+                  <motion.span
+                    layoutId="building-tab-pill"
+                    transition={pillSpring}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-md bg-primary"
+                  />
+                ) : null}
+                <span className="relative z-10 flex items-center gap-xs">
+                  <Building2 className="size-4" aria-hidden="true" />
+                  {property.name}
+                </span>
+                <span className="relative z-10 mt-xs block text-caption font-normal opacity-80">
+                  {property.units.length} units · {property.location || 'No location'}
+                </span>
+              </button>
+            )
+          })}
+          <button
+            type="button"
+            onClick={() => setAddBuildingOpen(true)}
+            className="focus-ring inline-flex shrink-0 items-center gap-xs self-stretch rounded-full border border-dashed border-accent/60 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Add Building
+          </button>
+        </div>
+
+        <div className="mt-sm flex flex-wrap items-center gap-md rounded-md border border-border bg-surface px-md py-sm font-mono text-caption tabular-nums text-text-muted">
+          <span className="inline-flex items-center gap-xs">
+            <Droplets className="size-3.5 text-accent" aria-hidden="true" />
+            Water {formatKes(activeProperty.waterRatePerCubicMeter)}/m³
+          </span>
+          <span className="inline-flex items-center gap-xs">
+            <Zap className="size-3.5 text-warning" aria-hidden="true" />
+            {electricityRuleLabel(
+              activeProperty.electricityBillingMode,
+              activeProperty.electricityRatePerKwh,
+              activeProperty.fixedElectricityFee,
+            )}
+          </span>
+          <span className="inline-flex items-center gap-xs">
+            <Receipt className="size-3.5 text-text-muted" aria-hidden="true" />
+            Garbage {formatKes(activeProperty.garbageFeeMonthly)}/month
+          </span>
+        </div>
+
+        {syncError ? (
+          <p
+            role="alert"
+            className="mt-sm rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption text-danger"
+          >
+            {syncError}
+          </p>
+        ) : null}
+      </header>
+
+      <section
+        aria-label="Key performance indicators"
+        className="mt-lg grid gap-md sm:grid-cols-2 xl:grid-cols-4"
+      >
+        <KpiCard
+          label="Gross Expected (Rent + Utilities)"
+          value={metrics.grossExpected}
+          hint={`${metrics.occupiedUnits} occupied units in ${activeProperty.name}`}
+          icon={Wallet}
+          tone="primary"
+        />
+        <KpiCard
+          label="Collected This Month"
+          value={metrics.totalCollected}
+          hint={`${collectedPercent}% of gross expected recovered`}
+          icon={CircleDollarSign}
+          tone="success"
+          badge={
+            <StatusBadge tone={collectedPercent >= 80 ? 'success' : 'warning'}>
+              {collectedPercent}%
+            </StatusBadge>
+          }
+          progress={collectedPercent}
+        />
+        <KpiCard
+          label="Total Operating Expenses"
+          value={metrics.totalExpenses}
+          hint={`${propertyExpenses.length} logged building and unit expenses`}
+          icon={Receipt}
+          tone="warning"
+        />
+        <KpiCard
+          label="Net Operating Income (NOI)"
+          value={metrics.netOperatingIncome}
+          hint="Collected payments minus operating expenses"
+          icon={TrendingUp}
+          tone={noiTone}
+          valueClassName={
+            metrics.netOperatingIncome >= 0 ? 'text-success' : 'text-danger'
+          }
+        />
+      </section>
+
+      <motion.section
+        variants={fadingStagger}
+        initial="hidden"
+        whileInView="show"
+        viewport={{ once: true, amount: 0.2 }}
+        className="mt-lg grid gap-md lg:grid-cols-12"
+      >
+        <ChartCard trends={liveTrends} />
+        <KplcAuditCard />
+      </motion.section>
+
+      <ArrearsBreakdownCard onInspectUnit={setSelectedUnitId} />
+
+      <motion.section
+        variants={fading}
+        initial="hidden"
+        whileInView="show"
+        viewport={{ once: true, amount: 0.2 }}
+        className="pulse-box mt-lg rounded-lg border border-border bg-surface shadow-card"
+      >
+        <div className="flex flex-wrap items-center gap-xs border-b border-border p-md">
+          <button
+            type="button"
+            aria-selected={ledgerTab === 'units'}
+            onClick={() => setLedgerTab('units')}
+            className={`focus-ring relative shrink-0 rounded-full px-md py-sm text-label ${
+              ledgerTab === 'units'
+                ? 'text-primary-contrast'
+                : 'text-text-muted hover:bg-surface-subtle hover:text-text'
+            }`}
+          >
+            {ledgerTab === 'units' ? (
+              <motion.span
+                layoutId="ledger-subtab-pill"
+                transition={pillSpring}
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full bg-primary"
+              />
+            ) : null}
+            <span className="relative z-10">Units & Billing</span>
+          </button>
+          <button
+            type="button"
+            aria-selected={ledgerTab === 'expenses'}
+            onClick={() => setLedgerTab('expenses')}
+            className={`focus-ring relative shrink-0 rounded-full px-md py-sm text-label ${
+              ledgerTab === 'expenses'
+                ? 'text-primary-contrast'
+                : 'text-text-muted hover:bg-surface-subtle hover:text-text'
+            }`}
+          >
+            {ledgerTab === 'expenses' ? (
+              <motion.span
+                layoutId="ledger-subtab-pill"
+                transition={pillSpring}
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full bg-primary"
+              />
+            ) : null}
+            <span className="relative z-10">Expense Ledger</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLedgerOpen(true)}
+            className="focus-ring ml-auto inline-flex shrink-0 items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
+          >
+            <ScrollText className="size-4" aria-hidden="true" />
+            Inspect Full Ledger
+          </button>
+        </div>
+
+        {ledgerTab === 'units' ? (
+          <div>
+            <div className="flex flex-col gap-md border-b border-border p-lg md:flex-row md:items-center md:justify-between">
+              <div>
+                <h2 className="text-section text-primary">Units & Billing</h2>
+                <p className="mt-xs text-label text-text-muted">
+                  Metered utilities, rent balances, and collection status for {activeProperty.name}.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-md">
+                <div className="flex flex-wrap gap-xs" role="group" aria-label="Filter units">
+                  {unitFilters.map((option) => {
+                    const isActive = filter === option.value
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => setFilter(option.value)}
+                        className={`focus-ring relative rounded-full border px-sm py-xs text-caption ${
+                          isActive
+                            ? 'border-primary text-primary-contrast'
+                            : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
+                        }`}
+                      >
+                        {isActive ? (
+                          <motion.span
+                            layoutId="unit-filter-pill"
+                            transition={pillSpring}
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-full bg-primary"
+                          />
+                        ) : null}
+                        <span className="relative z-10">
+                          {option.label} · {counts[option.value]}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <Button
+                  onClick={() => setUnitModal({ open: true, unitId: null })}
+                  className="shrink-0"
+                >
+                  <Plus className="size-4" aria-hidden="true" />
+                  Add Unit
+                </Button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[72rem] border-collapse text-left">
+                <thead>
+                  <tr className="bg-surface-subtle">
+                    {[
+                      'Unit #',
+                      'Tenant',
+                      'Rent',
+                      'Water (m³)',
+                      'Electricity',
+                      'Garbage',
+                      'Total Billed',
+                      'Balance Due',
+                      'Status',
+                    ].map((heading) => (
+                      <th
+                        key={heading}
+                        className="px-lg py-sm text-caption uppercase tracking-wide text-text-muted"
+                      >
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredUnits.length > 0 ? (
+                    filteredUnits.map((billing) => {
+                      const { unit } = billing
+                      const waterLine = billing.lineItems.find(
+                        (item) => item.type === 'water',
+                      )
+                      const electricityLine = billing.lineItems.find(
+                        (item) => item.type === 'electricity',
+                      )
+                      const garbageLine = billing.lineItems.find(
+                        (item) => item.type === 'garbage',
+                      )
+                      const status = unitStatusMeta(billing)
+                      const isOccupied = unit.status === 'occupied'
+                      const electricityConsumption = Math.max(
+                        0,
+                        unit.electricityMeterCurrent - unit.electricityMeterPrevious,
+                      )
+
+                      return (
+                        <tr
+                          key={unit.id}
+                          tabIndex={isOccupied ? 0 : undefined}
+                          aria-label={
+                            isOccupied
+                              ? `Open invoice for unit ${unit.unitNumber}`
+                              : undefined
+                          }
+                          onClick={() => openUnit(billing)}
+                          onKeyDown={(event) => handleRowKeyDown(event, billing)}
+                          className={`border-t border-border ${
+                            isOccupied
+                              ? 'focus-ring cursor-pointer hover:bg-surface-subtle'
+                              : ''
+                          }`}
+                        >
+                          <td className="px-lg py-md">
+                            <p className="text-label text-text">{unit.unitNumber}</p>
+                            <p className="text-caption text-text-muted">
+                              {unit.type} · Floor {unit.floor}
+                            </p>
+                          </td>
+                          <td className="px-lg py-md">
+                            <p className="text-label text-text">
+                              {unit.tenantName ?? 'Vacant'}
+                            </p>
+                            <p className="text-caption text-text-muted">
+                              {unit.tenantPhone ?? 'No tenant'}
+                            </p>
+                          </td>
+                          <td className="px-lg py-md">
+                            <span className="text-amount text-text">
+                              {formatKes(unit.rentAmount)}
+                            </span>
+                          </td>
+                          <td className="px-lg py-md">
+                            <span className="text-amount text-text">
+                              {waterLine?.quantity ?? 0} m³
+                            </span>
+                            <span className="ml-xs text-caption text-text-muted">
+                              {formatKes(waterLine?.amount ?? 0)}
+                            </span>
+                          </td>
+                          <td className="px-lg py-md">
+                            <span className="text-amount text-text">
+                              {activeProperty.electricityBillingMode === 'direct_token'
+                                ? 'Prepaid'
+                                : formatKes(electricityLine?.amount ?? 0)}
+                            </span>
+                            {activeProperty.electricityBillingMode === 'metered' ? (
+                              <span className="ml-xs text-caption text-text-muted">
+                                {electricityConsumption} kWh
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="px-lg py-md">
+                            <span className="text-amount text-text">
+                              {formatKes(garbageLine?.amount ?? 0)}
+                            </span>
+                          </td>
+                          <td className="px-lg py-md">
+                            <span className="text-amount text-text">
+                              {formatKes(billing.totalBilled)}
+                            </span>
+                          </td>
+                          <td className="px-lg py-md">
+                            <span
+                              className={`text-amount ${
+                                billing.balanceDue > 0 ? 'text-danger' : 'text-success'
+                              }`}
+                            >
+                              {formatKes(billing.balanceDue)}
+                            </span>
+                          </td>
+                          <td className="px-lg py-md">
+                            <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                          </td>
+                        </tr>
+                      )
+                    })
+                  ) : (
+                    <tr className="border-t border-border">
+                      <td
+                        colSpan={9}
+                        className="px-lg py-xl text-center text-label text-text-muted"
+                      >
+                        No units match this filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <div className="flex flex-col gap-md border-b border-border p-lg md:flex-row md:items-center md:justify-between">
+              <div>
+                <h2 className="text-section text-primary">Expense Ledger</h2>
+                <p className="mt-xs text-label text-text-muted">
+                  Building and unit costs for {activeProperty.name}.
+                </p>
+              </div>
+              <Button onClick={() => setExpenseModalOpen(true)}>
+                <Plus className="size-4" aria-hidden="true" />
+                Log Expense
+              </Button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[64rem] border-collapse text-left">
+                <thead>
+                  <tr className="bg-surface-subtle">
+                    {[
+                      'Date',
+                      'Category',
+                      'Scope',
+                      'Description & Vendor',
+                      'Receipt',
+                      'Amount',
+                      '',
+                    ].map((heading) => (
+                      <th
+                        key={heading}
+                        className="px-lg py-sm text-caption uppercase tracking-wide text-text-muted"
+                      >
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {propertyExpenses.length > 0 ? (
+                    propertyExpenses.map((expense) => (
+                      <tr
+                        key={expense.id}
+                        className="border-t border-border hover:bg-surface-subtle"
+                      >
+                        <td className="px-lg py-md text-label text-text">
+                          {formatDate(expense.date)}
+                        </td>
+                        <td className="px-lg py-md">
+                          <StatusBadge tone={expenseCategoryTones[expense.category]}>
+                            {expenseCategoryLabels[expense.category]}
+                          </StatusBadge>
+                        </td>
+                        <td className="px-lg py-md text-label text-text">
+                          {expense.unitNumber ? `Unit ${expense.unitNumber}` : 'Whole Building'}
+                        </td>
+                        <td className="px-lg py-md">
+                          <p className="text-label text-text">{expense.description}</p>
+                          <p className="text-caption text-text-muted">
+                            {expense.vendor ?? 'No vendor'}
+                          </p>
+                        </td>
+                        <td className="px-lg py-md">
+                          <StatusBadge
+                            tone={expense.receiptAttached ? 'success' : 'warning'}
+                          >
+                            {expense.receiptAttached ? 'Attached' : 'Missing'}
+                          </StatusBadge>
+                        </td>
+                        <td className="px-lg py-md">
+                          <span className="text-amount text-text">
+                            {formatKes(expense.amount)}
+                          </span>
+                        </td>
+                        <td className="px-lg py-md text-right">
+                          <ConfirmDeleteButton
+                            onConfirm={() => deleteExpense(expense.id)}
+                            label="Delete"
+                            confirmLabel="Confirm?"
+                            ariaLabel={`Delete expense ${expense.description}`}
+                          />
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr className="border-t border-border">
+                      <td
+                        colSpan={7}
+                        className="px-lg py-xl text-center text-label text-text-muted"
+                      >
+                        No expenses logged for this building yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </motion.section>
+
+      <div className="mt-lg flex flex-wrap items-center justify-between gap-sm text-caption text-text-muted">
+        <span className="inline-flex items-center gap-xs">
+          <Gauge className="size-3.5" aria-hidden="true" />
+          Readings and balances refresh live from the owner workspace.
+          <Breathing>
+            <span className="size-2 rounded-full bg-success" aria-hidden="true" />
+          </Breathing>
+        </span>
+        <span className="inline-flex items-center gap-xs">
+          <ArrowUpRight className="size-3.5" aria-hidden="true" />
+          Select a building tab to switch the full ledger.
+        </span>
+      </div>
+
+      <InvoiceDrawer unitId={drawerUnitId} onClose={closeInvoiceDrawer} />
+      <AnimatePresence>
+        {expenseModalOpen ? (
+          <ExpenseFormModal
+            key="expense-form-modal"
+            onClose={() => setExpenseModalOpen(false)}
+          />
+        ) : null}
+        {ledgerOpen ? (
+          <PortfolioLedgerModal
+            key="portfolio-ledger-modal"
+            onClose={() => setLedgerOpen(false)}
+          />
+        ) : null}
+        {addBuildingOpen ? (
+          <AddPropertyModal
+            key="add-building-modal"
+            onClose={() => setAddBuildingOpen(false)}
+          />
+        ) : null}
+        {unitModal.open ? (
+          <UnitFormModal
+            key={`unit-form-modal-${unitModal.unitId ?? 'new'}`}
+            unitId={unitModal.unitId}
+            onClose={() => setUnitModal({ open: false, unitId: null })}
+          />
+        ) : null}
+        {billingCycleOpen ? (
+          <BillingCycleModal
+            key="billing-cycle-modal"
+            onClose={() => setBillingCycleOpen(false)}
+          />
+        ) : null}
+      </AnimatePresence>
+    </div>
+  )
+}

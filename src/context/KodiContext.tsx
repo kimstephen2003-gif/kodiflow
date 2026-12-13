@@ -1,0 +1,2417 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
+import type { Session, SupabaseClient, User } from '@supabase/supabase-js'
+import {
+  INITIAL_EXPENSES,
+  INITIAL_OPENING_ARREARS,
+  INITIAL_PAYMENTS,
+  INITIAL_WORKSPACES,
+} from '../data/mockData'
+import { buildPropertyBilling, isPaymentInCycle } from '../lib/billing'
+import { formatDate } from '../lib/format'
+import { supabase } from '../lib/supabase'
+import type {
+  AddExpenseInput,
+  AddPropertyInput,
+  AddUnitInput,
+  BillingCycleSummary,
+  BillingMode,
+  CreateWorkspaceInput,
+  Expense,
+  ExpenseCategory,
+  MeterPhotoProof,
+  MonthlyTrend,
+  NavView,
+  Payment,
+  PaymentMethod,
+  Property,
+  PropertyBilling,
+  PropertyMetrics,
+  RecordPaymentInput,
+  Role,
+  SubmitMeterReadingInput,
+  Theme,
+  Unit,
+  UnitBilling,
+  UnitStatus,
+  UpdateUnitInput,
+  UtilityType,
+  Workspace,
+  WorkspacePlan,
+} from '../types/kodi'
+
+export type AuthMode = 'signin' | 'signup'
+
+export interface KodiContextValue {
+  activePage: NavView
+  setActivePage: (page: NavView) => void
+  activeRole: Role
+  setActiveRole: (role: Role) => void
+  theme: Theme
+  toggleTheme: () => void
+  workspaces: Workspace[]
+  activeWorkspace: Workspace
+  activeProperty: Property
+  activeWorkspaceBillings: PropertyBilling[]
+  activePropertyBilling: PropertyBilling
+  activeUnitBillings: UnitBilling[]
+  activePropertyMetrics: PropertyMetrics
+  payments: Payment[]
+  expenses: Expense[]
+  inspectUnitId: string | null
+  inspectUnit: (unitId: string) => void
+  clearInspectUnit: () => void
+  selectWorkspace: (workspaceId: string) => void
+  selectProperty: (propertyId: string) => void
+  getUnitBilling: (unitId: string) => UnitBilling | undefined
+  createWorkspace: (
+    ownerName: string,
+    portfolioName: string,
+    propertyName: string,
+    location: string,
+  ) => Workspace
+  recordPayment: (input: RecordPaymentInput) => Payment
+  deletePayment: (paymentId: string) => void
+  previewBillingCycle: () => BillingCycleSummary
+  startNewBillingCycle: () => Promise<BillingCycleSummary>
+  submitMeterReading: (input: SubmitMeterReadingInput) => void
+  meterPhotos: MeterPhotoMap
+  getMeterPhoto: (unitId: string, utility: UtilityType) => MeterPhotoProof | null
+  saveMeterPhoto: (unitId: string, utility: UtilityType, photo: MeterPhotoProof) => void
+  removeMeterPhoto: (unitId: string, utility: UtilityType) => void
+  addExpense: (input: AddExpenseInput) => Expense
+  deleteExpense: (expenseId: string) => void
+  updateUnitStatus: (unitId: string, status: UnitStatus) => void
+  addProperty: (input: AddPropertyInput) => Property
+  addUnit: (input: AddUnitInput) => Unit
+  updateUnit: (unitId: string, input: UpdateUnitInput) => void
+  vacateUnit: (unitId: string) => void
+  deleteUnit: (unitId: string) => void
+  clearSamplePortfolio: () => Promise<void>
+  session: Session | null
+  user: User | null
+  isAuthModalOpen: boolean
+  authMode: AuthMode
+  isSyncing: boolean
+  syncError: string | null
+  openAuthModal: (mode?: AuthMode) => void
+  closeAuthModal: () => void
+  setAuthMode: (mode: AuthMode) => void
+  signIn: (email: string, password: string) => Promise<void>
+  signUp: (ownerName: string, email: string, password: string) => Promise<boolean>
+  signOut: () => Promise<void>
+}
+
+const KodiContext = createContext<KodiContextValue | null>(null)
+
+function createId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+export type MeterPhotoMap = Record<string, MeterPhotoProof>
+
+const METER_PHOTOS_STORAGE_KEY = 'kodiflow.meter-photos.v1'
+
+function meterPhotoKey(unitId: string, utility: UtilityType): string {
+  return `${unitId}:${utility}`
+}
+
+function readStoredMeterPhotos(): MeterPhotoMap {
+  if (typeof window === 'undefined') {
+    return {}
+  }
+
+  try {
+    const raw = window.localStorage.getItem(METER_PHOTOS_STORAGE_KEY)
+
+    if (!raw) {
+      return {}
+    }
+
+    const parsed: unknown = JSON.parse(raw)
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {}
+    }
+
+    const photos: MeterPhotoMap = {}
+
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') {
+        continue
+      }
+
+      const photo = value as Record<string, unknown>
+
+      if (typeof photo.dataUrl !== 'string' || typeof photo.capturedAt !== 'string') {
+        continue
+      }
+
+      photos[key] = {
+        dataUrl: photo.dataUrl,
+        capturedAt: photo.capturedAt,
+        source: photo.source === 'gallery' ? 'gallery' : 'camera',
+      }
+    }
+
+    return photos
+  } catch {
+    return {}
+  }
+}
+
+function persistMeterPhotos(photos: MeterPhotoMap): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    window.localStorage.setItem(METER_PHOTOS_STORAGE_KEY, JSON.stringify(photos))
+  } catch {
+    // Photos stay in memory when storage is full or unavailable.
+  }
+}
+
+function findUnit(workspaces: Workspace[], unitId: string): Unit | undefined {
+  for (const workspace of workspaces) {
+    for (const property of workspace.properties) {
+      const unit = property.units.find((candidate) => candidate.id === unitId)
+      if (unit) {
+        return unit
+      }
+    }
+  }
+
+  return undefined
+}
+
+function findPropertyId(workspaces: Workspace[], unitId: string): string | null {
+  for (const workspace of workspaces) {
+    for (const property of workspace.properties) {
+      if (property.units.some((unit) => unit.id === unitId)) {
+        return property.id
+      }
+    }
+  }
+
+  return null
+}
+
+function findProperty(workspaces: Workspace[], unitId: string): Property | undefined {
+  for (const workspace of workspaces) {
+    for (const property of workspace.properties) {
+      if (property.units.some((unit) => unit.id === unitId)) {
+        return property
+      }
+    }
+  }
+
+  return undefined
+}
+
+function updateUnit(
+  workspaces: Workspace[],
+  unitId: string,
+  updater: (unit: Unit) => Unit,
+): Workspace[] {
+  return workspaces.map((workspace) => ({
+    ...workspace,
+    properties: workspace.properties.map((property) => {
+      if (!property.units.some((unit) => unit.id === unitId)) {
+        return property
+      }
+
+      return {
+        ...property,
+        units: property.units.map((unit) => (unit.id === unitId ? updater(unit) : unit)),
+      }
+    }),
+  }))
+}
+
+function removeUnit(workspaces: Workspace[], unitId: string): Workspace[] {
+  return workspaces.map((workspace) => ({
+    ...workspace,
+    properties: workspace.properties.map((property) => ({
+      ...property,
+      units: property.units.filter((unit) => unit.id !== unitId),
+    })),
+  }))
+}
+
+function updateProperty(
+  workspaces: Workspace[],
+  propertyId: string,
+  updater: (property: Property) => Property,
+): Workspace[] {
+  return workspaces.map((workspace) => ({
+    ...workspace,
+    properties: workspace.properties.map((property) =>
+      property.id === propertyId ? updater(property) : property,
+    ),
+  }))
+}
+
+function deriveFloor(unitNumber: string): number {
+  const numericPart = Number.parseInt(unitNumber.replace(/\D/g, ''), 10)
+
+  if (!Number.isFinite(numericPart) || numericPart <= 0) {
+    return 1
+  }
+
+  return Math.max(1, Math.floor(numericPart / 100) || 1)
+}
+
+function buildStarterWorkspace(input: CreateWorkspaceInput): Workspace {
+  const name = input.name.trim()
+  const ownerName = input.ownerName.trim()
+
+  if (!name) {
+    throw new Error('Workspace name is required.')
+  }
+
+  if (!ownerName) {
+    throw new Error('Owner name is required.')
+  }
+
+  const workspaceId = createId('org')
+  const propertyId = createId('prop')
+  const createdUnits: Unit[] = ['101', '102', '103', '104'].map((unitNumber, index) => ({
+    id: createId('unit'),
+    unitNumber,
+    floor: deriveFloor(unitNumber),
+    type: 'Bedsitter',
+    rentAmount: 12000,
+    status: 'vacant',
+    tenantName: null,
+    tenantPhone: null,
+    moveInDate: null,
+    depositAmount: 0,
+    waterMeterPrevious: index * 40,
+    waterMeterCurrent: index * 40,
+    electricityMeterPrevious: index * 100,
+    electricityMeterCurrent: index * 100,
+    meterPhotoVerified: false,
+    meterReadingAt: null,
+    arrears: 0,
+  }))
+
+  const ownerEmail =
+    input.ownerEmail?.trim() ||
+    `${slugify(ownerName) || 'owner'}@kodiflow.app`
+
+  return {
+    id: workspaceId,
+    name,
+    portfolioName: name,
+    ownerName,
+    ownerEmail,
+    phone: input.phone?.trim() || '+254 700 000 000',
+    location: input.location?.trim() || 'Nairobi, Kenya',
+    plan: input.plan ?? 'starter',
+    createdAt: new Date().toISOString(),
+    properties: [
+      {
+        id: propertyId,
+        name: input.propertyName?.trim() || 'Main Property',
+        location: input.location?.trim() || 'Nairobi, Kenya',
+        address: input.location?.trim() || 'Nairobi, Kenya',
+        waterRatePerCubicMeter: 150,
+        electricityBillingMode: 'metered',
+        electricityRatePerKwh: 28,
+        fixedElectricityFee: null,
+        garbageFeeMonthly: 300,
+        monthlyTrends: [],
+        billingCycleStartedAt: null,
+        units: createdUnits,
+      },
+    ],
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Supabase row mapping                                                */
+/* ------------------------------------------------------------------ */
+
+interface OwnerAccountRow {
+  id: string
+  name: string
+  portfolio_name: string | null
+  owner_name: string | null
+  owner_email: string | null
+  phone: string | null
+  location: string | null
+  plan: string | null
+  created_at: string | null
+}
+
+interface PropertyRow {
+  id: string
+  owner_account_id: string
+  name: string
+  location: string | null
+  address: string | null
+  water_rate_per_cubic_meter: number | null
+  electricity_billing_mode: string | null
+  electricity_rate_per_kwh: number | null
+  fixed_electricity_fee: number | null
+  garbage_fee_monthly: number | null
+  monthly_trends: unknown
+  billing_cycle_started_at: string | null
+}
+
+interface UnitRow {
+  id: string
+  property_id: string
+  unit_number: string
+  floor: number | null
+  type: string | null
+  rent_amount: number | null
+  status: string | null
+  tenant_name: string | null
+  tenant_phone: string | null
+  move_in_date: string | null
+  deposit_amount: number | null
+  water_meter_previous: number | null
+  water_meter_current: number | null
+  electricity_meter_previous: number | null
+  electricity_meter_current: number | null
+  meter_photo_verified: boolean | null
+  meter_reading_at: string | null
+  arrears: number | null
+}
+
+interface PaymentRow {
+  id: string
+  unit_id: string
+  amount: number | null
+  reference: string
+  method: string | null
+  paid_at: string | null
+  recorded_by: string | null
+}
+
+interface ExpenseRow {
+  id: string
+  property_id: string
+  unit_id: string | null
+  unit_number: string | null
+  category: string | null
+  description: string
+  amount: number | null
+  spent_at: string | null
+  vendor: string | null
+  receipt_attached: boolean | null
+}
+
+const UNIT_STATUSES: UnitStatus[] = ['occupied', 'vacant', 'maintenance']
+const PAYMENT_METHODS: PaymentMethod[] = ['M-Pesa', 'Bank Transfer', 'Cash']
+const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'utilities',
+  'repairs',
+  'security',
+  'management',
+  'salaries',
+  'garbage',
+  'taxes',
+  'other',
+]
+const BILLING_MODES: BillingMode[] = ['metered', 'fixed', 'direct_token']
+
+function toNumber(value: unknown, fallback = 0): number {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
+function normalizeUnitStatus(value: string | null): UnitStatus {
+  return UNIT_STATUSES.includes(value as UnitStatus) ? (value as UnitStatus) : 'vacant'
+}
+
+function normalizePaymentMethod(value: string | null): PaymentMethod {
+  return PAYMENT_METHODS.includes(value as PaymentMethod)
+    ? (value as PaymentMethod)
+    : 'M-Pesa'
+}
+
+function normalizeExpenseCategory(value: string | null): ExpenseCategory {
+  return EXPENSE_CATEGORIES.includes(value as ExpenseCategory)
+    ? (value as ExpenseCategory)
+    : 'other'
+}
+
+function normalizeBillingMode(value: string | null): BillingMode {
+  return BILLING_MODES.includes(value as BillingMode)
+    ? (value as BillingMode)
+    : 'metered'
+}
+
+function normalizePlan(value: string | null): WorkspacePlan {
+  return value === 'pro' ? 'pro' : 'starter'
+}
+
+function normalizeMonthlyTrends(value: unknown): MonthlyTrend[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object') {
+      return []
+    }
+
+    const trend = entry as Record<string, unknown>
+
+    if (typeof trend.month !== 'string') {
+      return []
+    }
+
+    return [
+      {
+        month: trend.month,
+        expected: toNumber(trend.expected),
+        collected: toNumber(trend.collected),
+        expenses: toNumber(trend.expenses),
+      },
+    ]
+  })
+}
+
+function rowToUnit(row: UnitRow): Unit {
+  return {
+    id: row.id,
+    unitNumber: row.unit_number,
+    floor: row.floor ?? deriveFloor(row.unit_number),
+    type: row.type ?? 'Bedsitter',
+    rentAmount: toNumber(row.rent_amount),
+    status: normalizeUnitStatus(row.status),
+    tenantName: row.tenant_name,
+    tenantPhone: row.tenant_phone,
+    moveInDate: row.move_in_date,
+    depositAmount: toNumber(row.deposit_amount),
+    waterMeterPrevious: toNumber(row.water_meter_previous),
+    waterMeterCurrent: toNumber(row.water_meter_current),
+    electricityMeterPrevious: toNumber(row.electricity_meter_previous),
+    electricityMeterCurrent: toNumber(row.electricity_meter_current),
+    meterPhotoVerified: Boolean(row.meter_photo_verified),
+    meterReadingAt: row.meter_reading_at,
+    arrears: toNumber(row.arrears),
+  }
+}
+
+function rowToProperty(row: PropertyRow, units: Unit[]): Property {
+  return {
+    id: row.id,
+    name: row.name,
+    location: row.location ?? '',
+    address: row.address ?? row.location ?? '',
+    waterRatePerCubicMeter: toNumber(row.water_rate_per_cubic_meter, 150),
+    electricityBillingMode: normalizeBillingMode(row.electricity_billing_mode),
+    electricityRatePerKwh:
+      row.electricity_rate_per_kwh === null ? null : toNumber(row.electricity_rate_per_kwh),
+    fixedElectricityFee:
+      row.fixed_electricity_fee === null ? null : toNumber(row.fixed_electricity_fee),
+    garbageFeeMonthly: toNumber(row.garbage_fee_monthly),
+    monthlyTrends: normalizeMonthlyTrends(row.monthly_trends),
+    billingCycleStartedAt: row.billing_cycle_started_at ?? null,
+    units,
+  }
+}
+
+function rowToPayment(row: PaymentRow): Payment {
+  return {
+    id: row.id,
+    unitId: row.unit_id,
+    amount: toNumber(row.amount),
+    reference: row.reference,
+    method: normalizePaymentMethod(row.method),
+    date: row.paid_at ?? new Date().toISOString(),
+    recordedBy: row.recorded_by ?? '',
+  }
+}
+
+function rowToExpense(row: ExpenseRow): Expense {
+  return {
+    id: row.id,
+    propertyId: row.property_id,
+    unitId: row.unit_id,
+    unitNumber: row.unit_number,
+    category: normalizeExpenseCategory(row.category),
+    description: row.description,
+    amount: toNumber(row.amount),
+    date: row.spent_at ?? new Date().toISOString(),
+    vendor: row.vendor,
+    receiptAttached: Boolean(row.receipt_attached),
+  }
+}
+
+function rowsToWorkspaces(
+  accounts: OwnerAccountRow[],
+  properties: PropertyRow[],
+  units: UnitRow[],
+): Workspace[] {
+  const unitsByProperty = new Map<string, Unit[]>()
+
+  for (const row of units) {
+    const list = unitsByProperty.get(row.property_id) ?? []
+    list.push(rowToUnit(row))
+    unitsByProperty.set(row.property_id, list)
+  }
+
+  const propertiesByAccount = new Map<string, Property[]>()
+
+  for (const row of properties) {
+    const list = propertiesByAccount.get(row.owner_account_id) ?? []
+    list.push(rowToProperty(row, unitsByProperty.get(row.id) ?? []))
+    propertiesByAccount.set(row.owner_account_id, list)
+  }
+
+  return accounts
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      portfolioName: row.portfolio_name ?? row.name,
+      ownerName: row.owner_name ?? row.name,
+      ownerEmail: row.owner_email ?? '',
+      phone: row.phone ?? '',
+      location: row.location ?? '',
+      plan: normalizePlan(row.plan),
+      createdAt: row.created_at ?? new Date().toISOString(),
+      properties: propertiesByAccount.get(row.id) ?? [],
+    }))
+    .filter((workspace) => workspace.properties.length > 0)
+}
+
+/* ------------------------------------------------------------------ */
+/* Supabase reads, seeding, and writes                                 */
+/* ------------------------------------------------------------------ */
+
+interface CloudSnapshot {
+  workspaces: Workspace[]
+  payments: Payment[]
+  expenses: Expense[]
+}
+
+interface SeedUnit {
+  unitNumber: string
+  type: string
+  rentAmount: number
+  status: UnitStatus
+  tenantName?: string
+  tenantPhone?: string
+  moveInDate?: string
+  depositAmount?: number
+  waterMeterPrevious: number
+  waterMeterCurrent: number
+  electricityMeterPrevious: number
+  electricityMeterCurrent: number
+}
+
+const SEED_UNITS: SeedUnit[] = [
+  {
+    unitNumber: 'A1',
+    type: 'Bedsitter',
+    rentAmount: 8500,
+    status: 'occupied',
+    tenantName: 'Grace Mwangi',
+    tenantPhone: '+254 712 345 601',
+    moveInDate: '2024-02-01',
+    depositAmount: 8500,
+    waterMeterPrevious: 1240,
+    waterMeterCurrent: 1252,
+    electricityMeterPrevious: 8640,
+    electricityMeterCurrent: 8788,
+  },
+  {
+    unitNumber: 'A2',
+    type: 'Bedsitter',
+    rentAmount: 8500,
+    status: 'occupied',
+    tenantName: 'Peter Otieno',
+    tenantPhone: '+254 712 345 602',
+    moveInDate: '2024-05-15',
+    depositAmount: 8500,
+    waterMeterPrevious: 860,
+    waterMeterCurrent: 871,
+    electricityMeterPrevious: 5120,
+    electricityMeterCurrent: 5205,
+  },
+  {
+    unitNumber: 'A3',
+    type: '1 Bedroom',
+    rentAmount: 14500,
+    status: 'occupied',
+    tenantName: 'Mary Njeri',
+    tenantPhone: '+254 712 345 603',
+    moveInDate: '2023-11-01',
+    depositAmount: 14500,
+    waterMeterPrevious: 1580,
+    waterMeterCurrent: 1594,
+    electricityMeterPrevious: 9140,
+    electricityMeterCurrent: 9272,
+  },
+  {
+    unitNumber: 'A4',
+    type: '1 Bedroom',
+    rentAmount: 14500,
+    status: 'vacant',
+    waterMeterPrevious: 720,
+    waterMeterCurrent: 720,
+    electricityMeterPrevious: 4310,
+    electricityMeterCurrent: 4310,
+  },
+  {
+    unitNumber: 'B1',
+    type: '2 Bedroom',
+    rentAmount: 22000,
+    status: 'occupied',
+    tenantName: 'Samuel Kiprop',
+    tenantPhone: '+254 712 345 604',
+    moveInDate: '2023-07-01',
+    depositAmount: 22000,
+    waterMeterPrevious: 620,
+    waterMeterCurrent: 640,
+    electricityMeterPrevious: 3910,
+    electricityMeterCurrent: 4027,
+  },
+  {
+    unitNumber: 'B2',
+    type: '2 Bedroom',
+    rentAmount: 22000,
+    status: 'occupied',
+    tenantName: 'Aisha Hassan',
+    tenantPhone: '+254 712 345 605',
+    moveInDate: '2024-01-10',
+    depositAmount: 22000,
+    waterMeterPrevious: 410,
+    waterMeterCurrent: 426,
+    electricityMeterPrevious: 2780,
+    electricityMeterCurrent: 2894,
+  },
+]
+
+const seedPromises = new Map<string, Promise<void>>()
+
+async function seedInitialPortfolio(
+  client: SupabaseClient,
+  userId: string,
+): Promise<void> {
+  const inFlight = seedPromises.get(userId)
+
+  if (inFlight) {
+    await inFlight
+    return
+  }
+
+  const promise = performSeed(client, userId).finally(() => {
+    seedPromises.delete(userId)
+  })
+
+  seedPromises.set(userId, promise)
+  await promise
+}
+
+async function performSeed(client: SupabaseClient, userId: string): Promise<void> {
+  const { data: sessionData } = await client.auth.getSession()
+  const metadata = sessionData.session?.user.user_metadata ?? {}
+  const metadataName =
+    typeof metadata.owner_name === 'string' ? metadata.owner_name.trim() : ''
+  const ownerName = metadataName || 'Joseph Kamau'
+  const ownerEmail = sessionData.session?.user.email ?? ''
+  const accountId = createId('org')
+  const propertyId = createId('prop')
+
+  const { error: accountError } = await client.from('owner_accounts').insert({
+    id: accountId,
+    user_id: userId,
+    name: 'Kamau Properties Ltd',
+    portfolio_name: 'Kamau Properties Ltd',
+    owner_name: ownerName,
+    owner_email: ownerEmail,
+    phone: '+254 700 000 000',
+    location: 'Ruiru, Kiambu',
+    plan: 'pro',
+  })
+
+  if (accountError) {
+    throw new Error(accountError.message)
+  }
+
+  const { error: propertyError } = await client.from('properties').insert({
+    id: propertyId,
+    user_id: userId,
+    owner_account_id: accountId,
+    name: 'Acacia Heights',
+    location: 'Ruiru',
+    address: 'Thika Road, Ruiru',
+    water_rate_per_cubic_meter: 150,
+    electricity_billing_mode: 'metered',
+    electricity_rate_per_kwh: 28,
+    fixed_electricity_fee: null,
+    garbage_fee_monthly: 300,
+    monthly_trends: [],
+    billing_cycle_started_at: null,
+  })
+
+  if (propertyError) {
+    throw new Error(propertyError.message)
+  }
+
+  const { error: unitsError } = await client.from('units').insert(
+    SEED_UNITS.map((unit) => ({
+      id: createId('unit'),
+      user_id: userId,
+      property_id: propertyId,
+      unit_number: unit.unitNumber,
+      type: unit.type,
+      rent_amount: unit.rentAmount,
+      status: unit.status,
+      tenant_name: unit.tenantName ?? null,
+      tenant_phone: unit.tenantPhone ?? null,
+      move_in_date: unit.moveInDate ?? null,
+      deposit_amount: unit.depositAmount ?? 0,
+      water_meter_previous: unit.waterMeterPrevious,
+      water_meter_current: unit.waterMeterCurrent,
+      electricity_meter_previous: unit.electricityMeterPrevious,
+      electricity_meter_current: unit.electricityMeterCurrent,
+      meter_photo_verified: false,
+      meter_reading_at: null,
+      amount_paid: 0,
+      arrears: 0,
+    })),
+  )
+
+  if (unitsError) {
+    throw new Error(unitsError.message)
+  }
+}
+
+async function fetchOwnerAccounts(
+  client: SupabaseClient,
+  userId: string,
+): Promise<OwnerAccountRow[]> {
+  const { data, error } = await client
+    .from('owner_accounts')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: true })
+
+  if (error) {
+    throw new Error(error.message)
+  }
+
+  return (data ?? []) as OwnerAccountRow[]
+}
+
+async function fetchCloudSnapshot(
+  client: SupabaseClient,
+  userId: string,
+): Promise<CloudSnapshot> {
+  let accounts = await fetchOwnerAccounts(client, userId)
+
+  if (accounts.length === 0) {
+    await seedInitialPortfolio(client, userId)
+    accounts = await fetchOwnerAccounts(client, userId)
+  }
+
+  const accountIds = accounts.map((account) => account.id)
+  const { data: propertyData, error: propertyError } = await client
+    .from('properties')
+    .select('*')
+    .in('owner_account_id', accountIds)
+    .order('created_at', { ascending: true })
+
+  if (propertyError) {
+    throw new Error(propertyError.message)
+  }
+
+  const propertyRows = (propertyData ?? []) as PropertyRow[]
+  const propertyIds = propertyRows.map((property) => property.id)
+  let unitRows: UnitRow[] = []
+  let paymentRows: PaymentRow[] = []
+  let expenseRows: ExpenseRow[] = []
+
+  if (propertyIds.length > 0) {
+    const [unitsResult, paymentsResult, expensesResult] = await Promise.all([
+      client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
+      client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
+      client.from('expenses').select('*').in('property_id', propertyIds).order('spent_at'),
+    ])
+
+    if (unitsResult.error) {
+      throw new Error(unitsResult.error.message)
+    }
+
+    if (paymentsResult.error) {
+      throw new Error(paymentsResult.error.message)
+    }
+
+    if (expensesResult.error) {
+      throw new Error(expensesResult.error.message)
+    }
+
+    unitRows = (unitsResult.data ?? []) as UnitRow[]
+    paymentRows = (paymentsResult.data ?? []) as PaymentRow[]
+    expenseRows = (expensesResult.data ?? []) as ExpenseRow[]
+  }
+
+  return {
+    workspaces: rowsToWorkspaces(accounts, propertyRows, unitRows),
+    payments: paymentRows.map(rowToPayment),
+    expenses: expenseRows.map(rowToExpense),
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Provider                                                            */
+/* ------------------------------------------------------------------ */
+
+export function KodiProvider({ children }: { children: ReactNode }) {
+  const [activePage, setActivePage] = useState<NavView>('showcase')
+  const [activeRole, setActiveRole] = useState<Role>('landlord')
+  const [theme, setTheme] = useState<Theme>('light')
+  const [workspaces, setWorkspaces] = useState<Workspace[]>(INITIAL_WORKSPACES)
+  const [payments, setPayments] = useState<Payment[]>(INITIAL_PAYMENTS)
+  const [expenses, setExpenses] = useState<Expense[]>(INITIAL_EXPENSES)
+  const [meterPhotos, setMeterPhotos] = useState<MeterPhotoMap>(readStoredMeterPhotos)
+  const [openingArrears, setOpeningArrears] =
+    useState<Record<string, number>>(INITIAL_OPENING_ARREARS)
+  const [inspectUnitId, setInspectUnitId] = useState<string | null>(null)
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState(INITIAL_WORKSPACES[0].id)
+  const [activePropertyId, setActivePropertyId] = useState(
+    INITIAL_WORKSPACES[0].properties[0].id,
+  )
+  const [session, setSession] = useState<Session | null>(null)
+  const [user, setUser] = useState<User | null>(null)
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
+  const [authMode, setAuthMode] = useState<AuthMode>('signin')
+  const [isSyncing, setIsSyncing] = useState(false)
+  const [syncError, setSyncError] = useState<string | null>(null)
+  const signedInUserIdRef = useRef<string | null>(null)
+  const syncRef = useRef<{ userId: string; promise: Promise<CloudSnapshot> } | null>(null)
+  const clearedPortfolioRef = useRef(false)
+  const clearedUserIdRef = useRef<string | null>(null)
+  const emptyWorkspace = useMemo<Workspace>(
+    () => ({
+      id: '',
+      name: 'My Portfolio',
+      portfolioName: 'My Portfolio',
+      ownerName: 'Property Owner',
+      ownerEmail: '',
+      phone: '',
+      location: '',
+      plan: 'starter',
+      createdAt: '',
+      properties: [],
+    }),
+    [],
+  )
+  const emptyProperty = useMemo<Property>(
+    () => ({
+      id: '',
+      name: 'No building yet',
+      location: '',
+      address: '',
+      waterRatePerCubicMeter: 150,
+      electricityBillingMode: 'metered',
+      electricityRatePerKwh: 28,
+      fixedElectricityFee: null,
+      garbageFeeMonthly: 0,
+      units: [],
+      monthlyTrends: [],
+      billingCycleStartedAt: null,
+    }),
+    [],
+  )
+
+  const activeWorkspace =
+    workspaces.find((workspace) => workspace.id === activeWorkspaceId) ??
+    workspaces[0] ??
+    emptyWorkspace
+
+  const activeProperty =
+    activeWorkspace.properties.find((property) => property.id === activePropertyId) ??
+    activeWorkspace.properties[0] ??
+    emptyProperty
+
+  const activeWorkspaceBillings = useMemo(
+    () =>
+      activeWorkspace.properties.map((property) =>
+        buildPropertyBilling(property, payments, expenses, openingArrears),
+      ),
+    [activeWorkspace, payments, expenses, openingArrears],
+  )
+
+  const activePropertyBilling =
+    activeWorkspaceBillings.find((billing) => billing.property.id === activeProperty.id) ??
+    activeWorkspaceBillings[0] ?? {
+      property: activeProperty,
+      units: [],
+      metrics: {
+        grossExpected: 0,
+        totalCollected: 0,
+        totalArrears: 0,
+        totalExpenses: 0,
+        netOperatingIncome: 0,
+        bulkKplcPaid: 0,
+        tenantElecBilled: 0,
+        waterRevenue: 0,
+        occupiedUnits: 0,
+        totalUnits: 0,
+        occupancy: 0,
+      },
+    }
+
+  const activeUnitBillings = activePropertyBilling.units
+  const activePropertyMetrics = activePropertyBilling.metrics
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+  }, [theme])
+
+  useEffect(() => {
+    persistMeterPhotos(meterPhotos)
+  }, [meterPhotos])
+
+  useEffect(() => {
+    if (!supabase) {
+      return
+    }
+
+    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession)
+      setUser(nextSession?.user ?? null)
+    })
+
+    return () => data.subscription.unsubscribe()
+  }, [])
+
+  const resetToDemoData = useCallback(() => {
+    setWorkspaces(clearedPortfolioRef.current ? [] : INITIAL_WORKSPACES)
+    setPayments(clearedPortfolioRef.current ? [] : INITIAL_PAYMENTS)
+    setExpenses(clearedPortfolioRef.current ? [] : INITIAL_EXPENSES)
+    setOpeningArrears(clearedPortfolioRef.current ? {} : INITIAL_OPENING_ARREARS)
+    setActiveWorkspaceId(clearedPortfolioRef.current ? '' : INITIAL_WORKSPACES[0].id)
+    setActivePropertyId(
+      clearedPortfolioRef.current ? '' : INITIAL_WORKSPACES[0].properties[0].id,
+    )
+    setSyncError(null)
+  }, [])
+
+  useEffect(() => {
+    const nextUserId = user?.id ?? null
+    const previousUserId = signedInUserIdRef.current
+    signedInUserIdRef.current = nextUserId
+
+    if (previousUserId && !nextUserId) {
+      if (clearedUserIdRef.current === previousUserId) {
+        clearedPortfolioRef.current = true
+      }
+
+      resetToDemoData()
+    }
+  }, [user, resetToDemoData])
+
+  useEffect(() => {
+    if (!supabase || !user) {
+      return
+    }
+
+    if (clearedPortfolioRef.current && clearedUserIdRef.current === user.id) {
+      return
+    }
+
+    const userId = user.id
+    const pending = syncRef.current
+    const promise =
+      pending && pending.userId === userId ? pending.promise : fetchCloudSnapshot(supabase, userId)
+    let active = true
+
+    syncRef.current = { userId, promise }
+    setIsSyncing(true)
+    setSyncError(null)
+
+    promise
+      .then((snapshot) => {
+        if (!active) {
+          return
+        }
+
+        if (snapshot.workspaces.length === 0) {
+          setSyncError('No cloud portfolio found. Showing demo data.')
+          return
+        }
+
+        setWorkspaces(snapshot.workspaces)
+        setPayments(snapshot.payments)
+        setExpenses(snapshot.expenses)
+        setOpeningArrears({})
+        setActiveWorkspaceId(snapshot.workspaces[0].id)
+        setActivePropertyId(snapshot.workspaces[0].properties[0]?.id ?? '')
+      })
+      .catch((error: unknown) => {
+        if (!active) {
+          return
+        }
+
+        setSyncError(
+          `Cloud sync unavailable: ${
+            error instanceof Error ? error.message : 'unknown error'
+          }. Showing demo data.`,
+        )
+      })
+      .finally(() => {
+        if (syncRef.current?.promise === promise) {
+          syncRef.current = null
+        }
+
+        if (active) {
+          setIsSyncing(false)
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [user])
+
+  const toggleTheme = useCallback(() => {
+    setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+  }, [])
+
+  const openAuthModal = useCallback((mode: AuthMode = 'signin') => {
+    setAuthMode(mode)
+    setIsAuthModalOpen(true)
+  }, [])
+
+  const closeAuthModal = useCallback(() => {
+    setIsAuthModalOpen(false)
+  }, [])
+
+  const signIn = useCallback(async (email: string, password: string) => {
+    if (!supabase) {
+      throw new Error('Cloud sign-in is not configured. Add Supabase environment variables.')
+    }
+
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    })
+
+    if (error) {
+      throw new Error(error.message)
+    }
+  }, [])
+
+  const signUp = useCallback(
+    async (ownerName: string, email: string, password: string): Promise<boolean> => {
+      if (!supabase) {
+        throw new Error('Cloud sign-up is not configured. Add Supabase environment variables.')
+      }
+
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+        options: {
+          data: {
+            owner_name: ownerName.trim(),
+          },
+        },
+      })
+
+      if (error) {
+        throw new Error(error.message)
+      }
+
+      return Boolean(data.session)
+    },
+    [],
+  )
+
+  const signOut = useCallback(async () => {
+    if (!supabase) {
+      return
+    }
+
+    const { error } = await supabase.auth.signOut()
+
+    if (error) {
+      setSyncError(error.message)
+    }
+  }, [])
+
+  const inspectUnit = useCallback((unitId: string) => {
+    setInspectUnitId(unitId)
+  }, [])
+
+  const clearInspectUnit = useCallback(() => {
+    setInspectUnitId(null)
+  }, [])
+
+  const selectWorkspace = useCallback(
+    (workspaceId: string) => {
+      const workspace = workspaces.find((candidate) => candidate.id === workspaceId)
+
+      if (!workspace) {
+        return
+      }
+
+      setActiveWorkspaceId(workspace.id)
+      setActivePropertyId(workspace.properties[0]?.id ?? '')
+    },
+    [workspaces],
+  )
+
+  const selectProperty = useCallback(
+    (propertyId: string) => {
+      if (!activeWorkspace.properties.some((property) => property.id === propertyId)) {
+        return
+      }
+
+      setActivePropertyId(propertyId)
+    },
+    [activeWorkspace],
+  )
+
+  const getUnitBilling = useCallback(
+    (unitId: string) => activeUnitBillings.find((billing) => billing.unit.id === unitId),
+    [activeUnitBillings],
+  )
+
+  const recordPayment = useCallback(
+    (input: RecordPaymentInput): Payment => {
+      const amount = Math.round(input.amount * 100) / 100
+      const reference = input.reference.trim()
+
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error('Payment amount must be greater than zero.')
+      }
+
+      if (!reference) {
+        throw new Error('M-Pesa reference is required.')
+      }
+
+      const unit = findUnit(workspaces, input.unitId)
+
+      if (!unit) {
+        throw new Error('Unit not found.')
+      }
+
+      const normalizedReference = reference.toLowerCase()
+      const duplicate = payments.find(
+        (payment) => payment.reference.trim().toLowerCase() === normalizedReference,
+      )
+
+      if (duplicate) {
+        const duplicateUnit = findUnit(workspaces, duplicate.unitId)
+        const unitLabel = duplicateUnit ? `Unit ${duplicateUnit.unitNumber}` : 'another unit'
+        const referenceLabel =
+          duplicate.method === 'M-Pesa' ? 'M-Pesa reference' : 'Payment reference'
+
+        throw new Error(
+          `${referenceLabel} ${duplicate.reference} was already recorded for ${unitLabel} on ${formatDate(duplicate.date)}.`,
+        )
+      }
+
+      const payment: Payment = {
+        id: createId('pay'),
+        unitId: input.unitId,
+        amount,
+        reference,
+        method: input.method ?? 'M-Pesa',
+        date: input.date ?? new Date().toISOString(),
+        recordedBy: input.recordedBy ?? activeWorkspace.ownerName,
+      }
+      const previousPayments = payments
+
+      setPayments((current) => [...current, payment])
+
+      if (supabase && user) {
+        const client = supabase
+        const userId = user.id
+        const propertyId = findPropertyId(workspaces, unit.id)
+        const unitProperty = findProperty(workspaces, unit.id)
+        const unitPaidBefore = previousPayments
+          .filter(
+            (entry) =>
+              entry.unitId === unit.id &&
+              (!unitProperty || isPaymentInCycle(unitProperty, entry)),
+          )
+          .reduce((sum, entry) => sum + entry.amount, 0)
+
+        void (async () => {
+          const { error: paymentError } = await client.from('payments').insert({
+            id: payment.id,
+            user_id: userId,
+            unit_id: unit.id,
+            property_id: propertyId,
+            amount: payment.amount,
+            reference: payment.reference,
+            method: payment.method,
+            paid_at: payment.date,
+            recorded_by: payment.recordedBy,
+          })
+
+          if (paymentError) {
+            setPayments(previousPayments)
+            setSyncError(`Payment could not be saved: ${paymentError.message}`)
+            return
+          }
+
+          const { error: unitError } = await client
+            .from('units')
+            .update({
+              amount_paid: unitPaidBefore + payment.amount,
+              status: unit.status,
+            })
+            .eq('id', unit.id)
+
+          if (unitError) {
+            setPayments(previousPayments)
+            setSyncError(`Payment could not be applied to the unit: ${unitError.message}`)
+          }
+        })()
+      }
+
+      return payment
+    },
+    [activeWorkspace.ownerName, payments, user, workspaces],
+  )
+
+  const deletePayment = useCallback(
+    (paymentId: string) => {
+      const previousPayments = payments
+      const target = previousPayments.find((payment) => payment.id === paymentId)
+
+      setPayments((current) => current.filter((payment) => payment.id !== paymentId))
+
+      if (supabase && user && target) {
+        const client = supabase
+        const targetProperty = findProperty(workspaces, target.unitId)
+        const remainingTotal = previousPayments
+          .filter(
+            (payment) =>
+              payment.unitId === target.unitId &&
+              payment.id !== paymentId &&
+              (!targetProperty || isPaymentInCycle(targetProperty, payment)),
+          )
+          .reduce((sum, payment) => sum + payment.amount, 0)
+
+        void (async () => {
+          const { error } = await client.from('payments').delete().eq('id', paymentId)
+
+          if (error) {
+            setPayments(previousPayments)
+            setSyncError(`Payment could not be deleted: ${error.message}`)
+            return
+          }
+
+          const { error: unitError } = await client
+            .from('units')
+            .update({ amount_paid: remainingTotal })
+            .eq('id', target.unitId)
+
+          if (unitError) {
+            setSyncError(
+              `Payment was deleted but the unit balance could not be updated: ${unitError.message}`,
+            )
+          }
+        })()
+      }
+    },
+    [payments, user, workspaces],
+  )
+
+  const submitMeterReading = useCallback(
+    (input: SubmitMeterReadingInput) => {
+      if (!Number.isFinite(input.currentReading) || input.currentReading < 0) {
+        throw new Error('Current reading must be zero or greater.')
+      }
+
+      const unit = findUnit(workspaces, input.unitId)
+
+      if (!unit) {
+        throw new Error('Unit not found.')
+      }
+
+      const previousReading =
+        input.utility === 'water' ? unit.waterMeterPrevious : unit.electricityMeterPrevious
+      const isMeterReset = input.currentReading < previousReading
+
+      if (isMeterReset && !input.confirmReset) {
+        throw new Error(
+          `Current ${input.utility} reading (${input.currentReading}) is below the previous baseline (${previousReading}). Confirm a meter reset or replacement to continue.`,
+        )
+      }
+
+      const readingAt = new Date().toISOString()
+      const previousWorkspaces = workspaces
+
+      setWorkspaces((current) =>
+        updateUnit(current, input.unitId, (currentUnit) =>
+          input.utility === 'water'
+            ? {
+                ...currentUnit,
+                waterMeterPrevious: isMeterReset
+                  ? input.currentReading
+                  : currentUnit.waterMeterPrevious,
+                waterMeterCurrent: input.currentReading,
+                meterPhotoVerified: input.photoVerified ?? false,
+                meterReadingAt: readingAt,
+              }
+            : {
+                ...currentUnit,
+                electricityMeterPrevious: isMeterReset
+                  ? input.currentReading
+                  : currentUnit.electricityMeterPrevious,
+                electricityMeterCurrent: input.currentReading,
+                meterPhotoVerified: input.photoVerified ?? false,
+                meterReadingAt: readingAt,
+              },
+        ),
+      )
+
+      if (supabase && user) {
+        const client = supabase
+        const column: 'water_meter_current' | 'electricity_meter_current' =
+          input.utility === 'water' ? 'water_meter_current' : 'electricity_meter_current'
+        const previousColumn: 'water_meter_previous' | 'electricity_meter_previous' =
+          input.utility === 'water' ? 'water_meter_previous' : 'electricity_meter_previous'
+        const patch: Record<string, number | boolean | string> = {
+          [column]: input.currentReading,
+          meter_photo_verified: input.photoVerified ?? false,
+          meter_reading_at: readingAt,
+          status: unit.status,
+        }
+
+        if (isMeterReset) {
+          patch[previousColumn] = input.currentReading
+        }
+
+        void (async () => {
+          const { error } = await client.from('units').update(patch).eq('id', unit.id)
+
+          if (error) {
+            setWorkspaces(previousWorkspaces)
+            setSyncError(`Meter reading could not be saved: ${error.message}`)
+          }
+        })()
+      }
+    },
+    [user, workspaces],
+  )
+
+  const getMeterPhoto = useCallback(
+    (unitId: string, utility: UtilityType): MeterPhotoProof | null =>
+      meterPhotos[meterPhotoKey(unitId, utility)] ?? null,
+    [meterPhotos],
+  )
+
+  const saveMeterPhoto = useCallback(
+    (unitId: string, utility: UtilityType, photo: MeterPhotoProof) => {
+      setMeterPhotos((current) => ({ ...current, [meterPhotoKey(unitId, utility)]: photo }))
+    },
+    [],
+  )
+
+  const removeMeterPhoto = useCallback((unitId: string, utility: UtilityType) => {
+    setMeterPhotos((current) => {
+      const key = meterPhotoKey(unitId, utility)
+
+      if (!(key in current)) {
+        return current
+      }
+
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }, [])
+
+  const addExpense = useCallback(
+    (input: AddExpenseInput): Expense => {
+      if (!Number.isFinite(input.amount) || input.amount <= 0) {
+        throw new Error('Expense amount must be greater than zero.')
+      }
+
+      const description = input.description.trim()
+
+      if (!description) {
+        throw new Error('Expense description is required.')
+      }
+
+      let property: Property | undefined
+      let unit: Unit | undefined
+
+      for (const workspace of workspaces) {
+        const candidateProperty = workspace.properties.find(
+          (currentProperty) => currentProperty.id === input.propertyId,
+        )
+
+        if (candidateProperty) {
+          property = candidateProperty
+          break
+        }
+      }
+
+      if (!property) {
+        throw new Error('Property not found.')
+      }
+
+      if (input.unitId) {
+        unit = property.units.find((candidate) => candidate.id === input.unitId)
+
+        if (!unit) {
+          throw new Error('Unit does not belong to this property.')
+        }
+      }
+
+      const expense: Expense = {
+        id: createId('exp'),
+        propertyId: property.id,
+        unitId: unit?.id ?? null,
+        unitNumber: unit?.unitNumber ?? null,
+        category: input.category,
+        description,
+        amount: Math.round(input.amount * 100) / 100,
+        date: input.date ?? new Date().toISOString(),
+        vendor: input.vendor?.trim() || null,
+        receiptAttached: input.receiptAttached ?? false,
+      }
+      const previousExpenses = expenses
+
+      setExpenses((current) => [...current, expense])
+
+      if (supabase && user) {
+        const client = supabase
+        const userId = user.id
+
+        void (async () => {
+          const { error } = await client.from('expenses').insert({
+            id: expense.id,
+            user_id: userId,
+            property_id: expense.propertyId,
+            unit_id: expense.unitId,
+            unit_number: expense.unitNumber,
+            category: expense.category,
+            description: expense.description,
+            amount: expense.amount,
+            spent_at: expense.date,
+            vendor: expense.vendor,
+            receipt_attached: expense.receiptAttached,
+          })
+
+          if (error) {
+            setExpenses(previousExpenses)
+            setSyncError(`Expense could not be saved: ${error.message}`)
+          }
+        })()
+      }
+
+      return expense
+    },
+    [expenses, user, workspaces],
+  )
+
+  const deleteExpense = useCallback(
+    (expenseId: string) => {
+      const previousExpenses = expenses
+
+      setExpenses((current) => current.filter((expense) => expense.id !== expenseId))
+
+      if (supabase && user) {
+        const client = supabase
+
+        void (async () => {
+          const { error } = await client.from('expenses').delete().eq('id', expenseId)
+
+          if (error) {
+            setExpenses(previousExpenses)
+            setSyncError(`Expense could not be deleted: ${error.message}`)
+          }
+        })()
+      }
+    },
+    [expenses, user],
+  )
+
+  const updateUnitStatus = useCallback((unitId: string, status: UnitStatus) => {
+    setWorkspaces((current) =>
+      updateUnit(current, unitId, (unit) => ({
+        ...unit,
+        status,
+        tenantName: status === 'occupied' ? unit.tenantName : null,
+        tenantPhone: status === 'occupied' ? unit.tenantPhone : null,
+        moveInDate: status === 'occupied' ? unit.moveInDate : null,
+      })),
+    )
+  }, [])
+
+  const createWorkspace = useCallback(
+    (
+      ownerName: string,
+      portfolioName: string,
+      propertyName: string,
+      location: string,
+    ): Workspace => {
+      const workspace = buildStarterWorkspace({
+        ownerName,
+        name: portfolioName,
+        propertyName,
+        location,
+      })
+      const previousWorkspaces = workspaces
+      const previousWorkspaceId = activeWorkspaceId
+      const previousPropertyId = activePropertyId
+
+      setWorkspaces((current) => [...current, workspace])
+      setActiveWorkspaceId(workspace.id)
+      setActivePropertyId(workspace.properties[0].id)
+
+      if (supabase && user) {
+        const client = supabase
+        const userId = user.id
+        const property = workspace.properties[0]
+
+        void (async () => {
+          const rollback = (message: string) => {
+            setWorkspaces(previousWorkspaces)
+            setActiveWorkspaceId(previousWorkspaceId)
+            setActivePropertyId(previousPropertyId)
+            setSyncError(message)
+          }
+
+          const { error: accountError } = await client.from('owner_accounts').insert({
+            id: workspace.id,
+            user_id: userId,
+            name: workspace.name,
+            portfolio_name: workspace.portfolioName,
+            owner_name: workspace.ownerName,
+            owner_email: workspace.ownerEmail,
+            phone: workspace.phone,
+            location: workspace.location,
+            plan: workspace.plan,
+          })
+
+          if (accountError) {
+            rollback(`Owner portfolio could not be saved: ${accountError.message}`)
+            return
+          }
+
+          const { error: propertyError } = await client.from('properties').insert({
+            id: property.id,
+            user_id: userId,
+            owner_account_id: workspace.id,
+            name: property.name,
+            location: property.location,
+            address: property.address,
+            water_rate_per_cubic_meter: property.waterRatePerCubicMeter,
+            electricity_billing_mode: property.electricityBillingMode,
+            electricity_rate_per_kwh: property.electricityRatePerKwh,
+            fixed_electricity_fee: property.fixedElectricityFee,
+            garbage_fee_monthly: property.garbageFeeMonthly,
+            monthly_trends: property.monthlyTrends,
+            billing_cycle_started_at: property.billingCycleStartedAt,
+          })
+
+          if (propertyError) {
+            rollback(`Building could not be saved: ${propertyError.message}`)
+            return
+          }
+
+          const { error: unitsError } = await client.from('units').insert(
+            property.units.map((unit) => ({
+              id: unit.id,
+              user_id: userId,
+              property_id: property.id,
+              unit_number: unit.unitNumber,
+              type: unit.type,
+              rent_amount: unit.rentAmount,
+              status: unit.status,
+              tenant_name: unit.tenantName,
+              tenant_phone: unit.tenantPhone,
+              move_in_date: unit.moveInDate,
+              deposit_amount: unit.depositAmount,
+              water_meter_previous: unit.waterMeterPrevious,
+              water_meter_current: unit.waterMeterCurrent,
+              electricity_meter_previous: unit.electricityMeterPrevious,
+              electricity_meter_current: unit.electricityMeterCurrent,
+              meter_photo_verified: unit.meterPhotoVerified,
+              meter_reading_at: unit.meterReadingAt,
+              amount_paid: 0,
+              arrears: unit.arrears,
+            })),
+          )
+
+          if (unitsError) {
+            rollback(`Units could not be saved: ${unitsError.message}`)
+          }
+        })()
+      }
+
+      return workspace
+    },
+    [activePropertyId, activeWorkspaceId, user, workspaces],
+  )
+
+  const addProperty = useCallback(
+    (input: AddPropertyInput): Property => {
+      const name = input.name.trim()
+
+      if (!name) {
+        throw new Error('Building name is required.')
+      }
+
+      const location = input.location?.trim() || activeWorkspace.location || ''
+      const property: Property = {
+        id: createId('prop'),
+        name,
+        location,
+        address: location,
+        waterRatePerCubicMeter: Number.isFinite(input.waterRatePerCubicMeter)
+          ? input.waterRatePerCubicMeter
+          : 150,
+        electricityBillingMode: input.electricityBillingMode ?? 'metered',
+        electricityRatePerKwh:
+          input.electricityRatePerKwh === null ||
+          !Number.isFinite(input.electricityRatePerKwh)
+            ? null
+            : input.electricityRatePerKwh,
+        fixedElectricityFee:
+          input.fixedElectricityFee === undefined || input.fixedElectricityFee === null
+            ? null
+            : input.fixedElectricityFee,
+        garbageFeeMonthly: Number.isFinite(input.garbageFeeMonthly)
+          ? input.garbageFeeMonthly
+          : 0,
+        monthlyTrends: [],
+        billingCycleStartedAt: null,
+        units: [],
+      }
+      const hasWorkspace = Boolean(activeWorkspace.id)
+      const workspaceId = hasWorkspace ? activeWorkspace.id : createId('org')
+      const previousWorkspaces = workspaces
+      const previousWorkspaceId = activeWorkspaceId
+      const previousPropertyId = activePropertyId
+      const metadataName =
+        typeof user?.user_metadata?.owner_name === 'string'
+          ? user.user_metadata.owner_name.trim()
+          : ''
+      const newWorkspace: Workspace | null = hasWorkspace
+        ? null
+        : {
+            id: workspaceId,
+            name: 'My Portfolio',
+            portfolioName: 'My Portfolio',
+            ownerName: metadataName || 'Property Owner',
+            ownerEmail: user?.email ?? '',
+            phone: '',
+            location,
+            plan: 'starter',
+            createdAt: new Date().toISOString(),
+            properties: [property],
+          }
+
+      setWorkspaces((current) =>
+        newWorkspace
+          ? [newWorkspace]
+          : current.map((workspace) =>
+              workspace.id === workspaceId
+                ? { ...workspace, properties: [...workspace.properties, property] }
+                : workspace,
+            ),
+      )
+      setActiveWorkspaceId(workspaceId)
+      setActivePropertyId(property.id)
+
+      if (supabase && user) {
+        const client = supabase
+        const userId = user.id
+
+        void (async () => {
+          const rollback = (message: string) => {
+            setWorkspaces(previousWorkspaces)
+            setActiveWorkspaceId(previousWorkspaceId)
+            setActivePropertyId(previousPropertyId)
+            setSyncError(message)
+          }
+
+          if (newWorkspace) {
+            const { error: accountError } = await client.from('owner_accounts').insert({
+              id: newWorkspace.id,
+              user_id: userId,
+              name: newWorkspace.name,
+              portfolio_name: newWorkspace.portfolioName,
+              owner_name: newWorkspace.ownerName,
+              owner_email: newWorkspace.ownerEmail,
+              phone: newWorkspace.phone,
+              location: newWorkspace.location,
+              plan: newWorkspace.plan,
+            })
+
+            if (accountError) {
+              rollback(`Owner portfolio could not be saved: ${accountError.message}`)
+              return
+            }
+          }
+
+          const { error } = await client.from('properties').insert({
+            id: property.id,
+            user_id: userId,
+            owner_account_id: workspaceId,
+            name: property.name,
+            location: property.location,
+            address: property.address,
+            water_rate_per_cubic_meter: property.waterRatePerCubicMeter,
+            electricity_billing_mode: property.electricityBillingMode,
+            electricity_rate_per_kwh: property.electricityRatePerKwh,
+            fixed_electricity_fee: property.fixedElectricityFee,
+            garbage_fee_monthly: property.garbageFeeMonthly,
+            monthly_trends: property.monthlyTrends,
+            billing_cycle_started_at: property.billingCycleStartedAt,
+          })
+
+          if (error) {
+            rollback(`Building could not be saved: ${error.message}`)
+          }
+        })()
+      }
+
+      return property
+    },
+    [activePropertyId, activeWorkspace, activeWorkspaceId, user, workspaces],
+  )
+
+  const addUnit = useCallback(
+    (input: AddUnitInput): Unit => {
+      const unitNumber = input.unitNumber.trim()
+
+      if (!activeProperty.id) {
+        throw new Error('Add a building before adding units.')
+      }
+
+      if (!unitNumber) {
+        throw new Error('Unit code is required.')
+      }
+
+      if (activeProperty.units.some((unit) => unit.unitNumber === unitNumber)) {
+        throw new Error(`Unit ${unitNumber} already exists in ${activeProperty.name}.`)
+      }
+
+      if (!Number.isFinite(input.rentAmount) || input.rentAmount < 0) {
+        throw new Error('Rent must be zero or greater.')
+      }
+
+      const isOccupied = input.status === 'occupied'
+
+      if (isOccupied && !input.tenantName?.trim()) {
+        throw new Error('Occupied units need a tenant name.')
+      }
+
+      const waterOpening = Number.isFinite(input.waterMeterOpening)
+        ? (input.waterMeterOpening as number)
+        : 0
+      const electricityOpening = Number.isFinite(input.electricityMeterOpening)
+        ? (input.electricityMeterOpening as number)
+        : 0
+      const unit: Unit = {
+        id: createId('unit'),
+        unitNumber,
+        floor: input.floor && input.floor > 0 ? input.floor : 1,
+        type: input.type.trim() || 'Bedsitter',
+        rentAmount: Math.round(input.rentAmount * 100) / 100,
+        status: input.status,
+        tenantName: isOccupied ? input.tenantName?.trim() || null : null,
+        tenantPhone: isOccupied ? input.tenantPhone?.trim() || null : null,
+        moveInDate: isOccupied ? new Date().toISOString().slice(0, 10) : null,
+        depositAmount: Number.isFinite(input.depositAmount)
+          ? Math.max(0, input.depositAmount as number)
+          : 0,
+        waterMeterPrevious: waterOpening,
+        waterMeterCurrent: waterOpening,
+        electricityMeterPrevious: electricityOpening,
+        electricityMeterCurrent: electricityOpening,
+        meterPhotoVerified: false,
+        meterReadingAt: null,
+        arrears: 0,
+      }
+      const propertyId = activeProperty.id
+      const previousWorkspaces = workspaces
+
+      setWorkspaces((current) =>
+        updateProperty(current, propertyId, (property) => ({
+          ...property,
+          units: [...property.units, unit],
+        })),
+      )
+
+      if (supabase && user) {
+        const client = supabase
+        const userId = user.id
+
+        void (async () => {
+          const { error } = await client.from('units').insert({
+            id: unit.id,
+            user_id: userId,
+            property_id: propertyId,
+            unit_number: unit.unitNumber,
+            floor: unit.floor,
+            type: unit.type,
+            rent_amount: unit.rentAmount,
+            status: unit.status,
+            tenant_name: unit.tenantName,
+            tenant_phone: unit.tenantPhone,
+            move_in_date: unit.moveInDate,
+            deposit_amount: unit.depositAmount,
+            water_meter_previous: unit.waterMeterPrevious,
+            water_meter_current: unit.waterMeterCurrent,
+            electricity_meter_previous: unit.electricityMeterPrevious,
+            electricity_meter_current: unit.electricityMeterCurrent,
+            meter_photo_verified: unit.meterPhotoVerified,
+            meter_reading_at: unit.meterReadingAt,
+            amount_paid: 0,
+            arrears: unit.arrears,
+          })
+
+          if (error) {
+            setWorkspaces(previousWorkspaces)
+            setSyncError(`Unit could not be saved: ${error.message}`)
+          }
+        })()
+      }
+
+      return unit
+    },
+    [activeProperty, user, workspaces],
+  )
+
+  const updateUnitDetails = useCallback(
+    (unitId: string, input: UpdateUnitInput) => {
+      const existing = findUnit(workspaces, unitId)
+
+      if (!existing) {
+        throw new Error('Unit not found.')
+      }
+
+      const nextUnitNumber = input.unitNumber?.trim() || existing.unitNumber
+      const propertyWithUnit = workspaces
+        .flatMap((workspace) => workspace.properties)
+        .find((property) => property.units.some((unit) => unit.id === unitId))
+
+      if (
+        propertyWithUnit?.units.some(
+          (unit) => unit.id !== unitId && unit.unitNumber === nextUnitNumber,
+        )
+      ) {
+        throw new Error(`Unit ${nextUnitNumber} already exists in this building.`)
+      }
+
+      const nextStatus = input.status ?? existing.status
+      const isOccupied = nextStatus === 'occupied'
+      const nextTenantName =
+        input.tenantName !== undefined
+          ? input.tenantName?.trim() || null
+          : existing.tenantName
+      const nextTenantPhone =
+        input.tenantPhone !== undefined
+          ? input.tenantPhone?.trim() || null
+          : existing.tenantPhone
+
+      if (isOccupied && !nextTenantName) {
+        throw new Error('Occupied units need a tenant name.')
+      }
+
+      const waterBaseline =
+        input.waterMeterBaseline !== undefined && Number.isFinite(input.waterMeterBaseline)
+          ? Math.max(0, input.waterMeterBaseline)
+          : null
+      const electricityBaseline =
+        input.electricityMeterBaseline !== undefined &&
+        Number.isFinite(input.electricityMeterBaseline)
+          ? Math.max(0, input.electricityMeterBaseline)
+          : null
+      const rentAmount =
+        input.rentAmount !== undefined && Number.isFinite(input.rentAmount)
+          ? Math.max(0, input.rentAmount)
+          : existing.rentAmount
+      const patched: Unit = {
+        ...existing,
+        unitNumber: nextUnitNumber,
+        floor: input.floor && input.floor > 0 ? input.floor : existing.floor,
+        type: input.type?.trim() || existing.type,
+        rentAmount,
+        depositAmount:
+          input.depositAmount !== undefined && Number.isFinite(input.depositAmount)
+            ? Math.max(0, input.depositAmount)
+            : existing.depositAmount,
+        status: nextStatus,
+        tenantName: isOccupied ? nextTenantName : null,
+        tenantPhone: isOccupied ? nextTenantPhone : null,
+        moveInDate:
+          input.moveInDate !== undefined
+            ? input.moveInDate
+            : isOccupied
+              ? existing.moveInDate ?? new Date().toISOString().slice(0, 10)
+              : null,
+        waterMeterPrevious: waterBaseline ?? existing.waterMeterPrevious,
+        waterMeterCurrent:
+          waterBaseline !== null
+            ? Math.max(waterBaseline, existing.waterMeterCurrent)
+            : existing.waterMeterCurrent,
+        electricityMeterPrevious: electricityBaseline ?? existing.electricityMeterPrevious,
+        electricityMeterCurrent:
+          electricityBaseline !== null
+            ? Math.max(electricityBaseline, existing.electricityMeterCurrent)
+            : existing.electricityMeterCurrent,
+      }
+      const previousWorkspaces = workspaces
+
+      setWorkspaces((current) => updateUnit(current, unitId, () => patched))
+
+      if (supabase && user) {
+        const client = supabase
+
+        void (async () => {
+          const { error } = await client
+            .from('units')
+            .update({
+              unit_number: patched.unitNumber,
+              floor: patched.floor,
+              type: patched.type,
+              rent_amount: patched.rentAmount,
+              deposit_amount: patched.depositAmount,
+              status: patched.status,
+              tenant_name: patched.tenantName,
+              tenant_phone: patched.tenantPhone,
+              move_in_date: patched.moveInDate,
+              water_meter_previous: patched.waterMeterPrevious,
+              water_meter_current: patched.waterMeterCurrent,
+              electricity_meter_previous: patched.electricityMeterPrevious,
+              electricity_meter_current: patched.electricityMeterCurrent,
+            })
+            .eq('id', unitId)
+
+          if (error) {
+            setWorkspaces(previousWorkspaces)
+            setSyncError(`Unit could not be updated: ${error.message}`)
+          }
+        })()
+      }
+    },
+    [user, workspaces],
+  )
+
+  const vacateUnit = useCallback(
+    (unitId: string) => {
+      const existing = findUnit(workspaces, unitId)
+
+      if (!existing) {
+        throw new Error('Unit not found.')
+      }
+
+      const previousWorkspaces = workspaces
+      const previousArrears = openingArrears
+      const previousPayments = payments
+      const vacated: Unit = {
+        ...existing,
+        status: 'vacant',
+        tenantName: null,
+        tenantPhone: null,
+        moveInDate: null,
+        waterMeterPrevious: existing.waterMeterCurrent,
+        electricityMeterPrevious: existing.electricityMeterCurrent,
+        meterPhotoVerified: false,
+        meterReadingAt: null,
+        arrears: 0,
+      }
+
+      setWorkspaces((current) => updateUnit(current, unitId, () => vacated))
+
+      if (openingArrears[unitId]) {
+        setOpeningArrears((current) => {
+          const next = { ...current }
+          delete next[unitId]
+          return next
+        })
+      }
+
+      if (supabase && user) {
+        const client = supabase
+        const unitPayments = payments.filter((payment) => payment.unitId === unitId)
+
+        void (async () => {
+          const { error } = await client
+            .from('units')
+            .update({
+              status: 'vacant',
+              tenant_name: null,
+              tenant_phone: null,
+              move_in_date: null,
+              water_meter_previous: vacated.waterMeterPrevious,
+              water_meter_current: vacated.waterMeterCurrent,
+              electricity_meter_previous: vacated.electricityMeterPrevious,
+              electricity_meter_current: vacated.electricityMeterCurrent,
+              meter_photo_verified: false,
+              meter_reading_at: null,
+              amount_paid: 0,
+              arrears: 0,
+            })
+            .eq('id', unitId)
+
+          if (error) {
+            setWorkspaces(previousWorkspaces)
+            setOpeningArrears(previousArrears)
+            setSyncError(`Unit could not be marked vacant: ${error.message}`)
+            return
+          }
+
+          if (unitPayments.length > 0) {
+            const { error: paymentsError } = await client
+              .from('payments')
+              .delete()
+              .eq('unit_id', unitId)
+
+            if (paymentsError) {
+              setSyncError(
+                `Unit was vacated but old payments could not be cleared: ${paymentsError.message}`,
+              )
+              return
+            }
+
+            setPayments(previousPayments.filter((payment) => payment.unitId !== unitId))
+          }
+        })()
+      } else if (payments.some((payment) => payment.unitId === unitId)) {
+        setPayments((current) => current.filter((payment) => payment.unitId !== unitId))
+      }
+    },
+    [openingArrears, payments, user, workspaces],
+  )
+
+  const deleteUnitById = useCallback(
+    (unitId: string) => {
+      if (!findUnit(workspaces, unitId)) {
+        throw new Error('Unit not found.')
+      }
+
+      const previousWorkspaces = workspaces
+      const previousPayments = payments
+      const previousArrears = openingArrears
+
+      setWorkspaces((current) => removeUnit(current, unitId))
+      setPayments((current) => current.filter((payment) => payment.unitId !== unitId))
+
+      if (openingArrears[unitId]) {
+        setOpeningArrears((current) => {
+          const next = { ...current }
+          delete next[unitId]
+          return next
+        })
+      }
+
+      if (inspectUnitId === unitId) {
+        setInspectUnitId(null)
+      }
+
+      if (supabase && user) {
+        const client = supabase
+
+        void (async () => {
+          const { error } = await client.from('units').delete().eq('id', unitId)
+
+          if (error) {
+            setWorkspaces(previousWorkspaces)
+            setPayments(previousPayments)
+            setOpeningArrears(previousArrears)
+            setSyncError(`Unit could not be deleted: ${error.message}`)
+          }
+        })()
+      }
+    },
+    [inspectUnitId, openingArrears, payments, user, workspaces],
+  )
+
+  const previewBillingCycle = useCallback((): BillingCycleSummary => {
+    const units = activeUnitBillings
+      .filter((billing) => billing.unit.status === 'occupied')
+      .map((billing) => ({
+        unitId: billing.unit.id,
+        unitNumber: billing.unit.unitNumber,
+        tenantName: billing.unit.tenantName,
+        totalBilled: billing.totalBilled,
+        totalPaid: billing.totalPaid,
+        arrearsRollingForward:
+          Math.round(Math.max(0, billing.totalBilled - billing.totalPaid) * 100) / 100,
+      }))
+
+    return {
+      propertyId: activeProperty.id,
+      propertyName: activeProperty.name,
+      occupiedUnits: units.length,
+      totalArrearsRollingForward:
+        Math.round(units.reduce((sum, unit) => sum + unit.arrearsRollingForward, 0) * 100) /
+        100,
+      units,
+    }
+  }, [activeProperty.id, activeProperty.name, activeUnitBillings])
+
+  const startNewBillingCycle = useCallback(async (): Promise<BillingCycleSummary> => {
+    const property = activeProperty
+
+    if (!property.id) {
+      throw new Error('Add a building before closing the month.')
+    }
+
+    const summary = previewBillingCycle()
+
+    if (summary.occupiedUnits === 0) {
+      throw new Error('This building has no occupied units to roll over.')
+    }
+
+    const startedAt = new Date().toISOString()
+    const rolledByUnit = new Map(
+      summary.units.map((unit) => [unit.unitId, unit.arrearsRollingForward]),
+    )
+    const previousWorkspaces = workspaces
+    const previousArrears = openingArrears
+
+    setWorkspaces((current) =>
+      updateProperty(current, property.id, (currentProperty) => ({
+        ...currentProperty,
+        billingCycleStartedAt: startedAt,
+        units: currentProperty.units.map((unit) => {
+          if (unit.status !== 'occupied') {
+            return unit
+          }
+
+          return {
+            ...unit,
+            arrears: rolledByUnit.get(unit.id) ?? 0,
+            waterMeterPrevious: unit.waterMeterCurrent,
+            electricityMeterPrevious: unit.electricityMeterCurrent,
+          }
+        }),
+      })),
+    )
+    setOpeningArrears((current) => {
+      const next = { ...current }
+
+      for (const unitId of rolledByUnit.keys()) {
+        delete next[unitId]
+      }
+
+      return next
+    })
+
+    if (!supabase || !user) {
+      return summary
+    }
+
+    const client = supabase
+    const unitsById = new Map(property.units.map((unit) => [unit.id, unit]))
+    const previousAmountPaid = (unitId: string): number =>
+      payments
+        .filter(
+          (payment) =>
+            payment.unitId === unitId && isPaymentInCycle(property, payment),
+        )
+        .reduce((sum, payment) => sum + payment.amount, 0)
+
+    const { error: propertyError } = await client
+      .from('properties')
+      .update({ billing_cycle_started_at: startedAt })
+      .eq('id', property.id)
+
+    if (propertyError) {
+      setWorkspaces(previousWorkspaces)
+      setOpeningArrears(previousArrears)
+      setSyncError(`Billing cycle could not be saved: ${propertyError.message}`)
+      throw new Error(propertyError.message)
+    }
+
+    const rolledUnitIds: string[] = []
+
+    for (const [unitId, arrears] of rolledByUnit) {
+      const unit = unitsById.get(unitId)
+
+      if (!unit) {
+        continue
+      }
+
+      const { error: unitError } = await client
+        .from('units')
+        .update({
+          arrears,
+          water_meter_previous: unit.waterMeterCurrent,
+          electricity_meter_previous: unit.electricityMeterCurrent,
+          amount_paid: 0,
+        })
+        .eq('id', unitId)
+
+      if (unitError) {
+        for (const rolledId of rolledUnitIds) {
+          const rolledUnit = unitsById.get(rolledId)
+
+          if (!rolledUnit) {
+            continue
+          }
+
+          await client
+            .from('units')
+            .update({
+              arrears: rolledUnit.arrears,
+              water_meter_previous: rolledUnit.waterMeterPrevious,
+              electricity_meter_previous: rolledUnit.electricityMeterPrevious,
+              amount_paid: previousAmountPaid(rolledId),
+            })
+            .eq('id', rolledId)
+        }
+
+        await client
+          .from('properties')
+          .update({ billing_cycle_started_at: property.billingCycleStartedAt })
+          .eq('id', property.id)
+        setWorkspaces(previousWorkspaces)
+        setOpeningArrears(previousArrears)
+        setSyncError(
+          `Billing cycle could not be applied to every unit: ${unitError.message}`,
+        )
+        throw new Error(unitError.message)
+      }
+
+      rolledUnitIds.push(unitId)
+    }
+
+    return summary
+  }, [activeProperty, openingArrears, payments, previewBillingCycle, user, workspaces])
+
+  const clearSamplePortfolio = useCallback(async () => {
+    const previousWorkspaces = workspaces
+    const previousPayments = payments
+    const previousExpenses = expenses
+    const previousArrears = openingArrears
+    const previousWorkspaceId = activeWorkspaceId
+    const previousPropertyId = activePropertyId
+
+    clearedPortfolioRef.current = true
+    clearedUserIdRef.current = user?.id ?? null
+    setWorkspaces([])
+    setPayments([])
+    setExpenses([])
+    setOpeningArrears({})
+    setActiveWorkspaceId('')
+    setActivePropertyId('')
+    setInspectUnitId(null)
+    setSyncError(null)
+
+    if (!supabase || !user) {
+      return
+    }
+
+    const client = supabase
+    const userId = user.id
+    const { error } = await client.from('owner_accounts').delete().eq('user_id', userId)
+
+    if (error) {
+      clearedPortfolioRef.current = false
+      clearedUserIdRef.current = null
+      setWorkspaces(previousWorkspaces)
+      setPayments(previousPayments)
+      setExpenses(previousExpenses)
+      setOpeningArrears(previousArrears)
+      setActiveWorkspaceId(previousWorkspaceId)
+      setActivePropertyId(previousPropertyId)
+      setSyncError(`Sample portfolio could not be cleared: ${error.message}`)
+    }
+  }, [
+    activePropertyId,
+    activeWorkspaceId,
+    expenses,
+    openingArrears,
+    payments,
+    user,
+    workspaces,
+  ])
+
+  const value: KodiContextValue = {
+    activePage,
+    setActivePage,
+    activeRole,
+    setActiveRole,
+    theme,
+    toggleTheme,
+    workspaces,
+    activeWorkspace,
+    activeProperty,
+    activeWorkspaceBillings,
+    activePropertyBilling,
+    activeUnitBillings,
+    activePropertyMetrics,
+    payments,
+    expenses,
+    inspectUnitId,
+    inspectUnit,
+    clearInspectUnit,
+    selectWorkspace,
+    selectProperty,
+    getUnitBilling,
+    createWorkspace,
+    recordPayment,
+    deletePayment,
+    previewBillingCycle,
+    startNewBillingCycle,
+    submitMeterReading,
+    meterPhotos,
+    getMeterPhoto,
+    saveMeterPhoto,
+    removeMeterPhoto,
+    addExpense,
+    deleteExpense,
+    updateUnitStatus,
+    addProperty,
+    addUnit,
+    updateUnit: updateUnitDetails,
+    vacateUnit,
+    deleteUnit: deleteUnitById,
+    clearSamplePortfolio,
+    session,
+    user,
+    isAuthModalOpen,
+    authMode,
+    isSyncing,
+    syncError,
+    openAuthModal,
+    closeAuthModal,
+    setAuthMode,
+    signIn,
+    signUp,
+    signOut,
+  }
+
+  return <KodiContext.Provider value={value}>{children}</KodiContext.Provider>
+}
+
+export function useKodi(): KodiContextValue {
+  const context = useContext(KodiContext)
+
+  if (!context) {
+    throw new Error('useKodi must be used inside KodiProvider.')
+  }
+
+  return context
+}

@@ -1,0 +1,636 @@
+import { lazy, Suspense, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Building2,
+  ChevronDown,
+  Gauge,
+  KeyRound,
+  LayoutDashboard,
+  MessageCircle,
+  Sparkles,
+  Users,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
+import { AnimatedNumber } from '../components/AnimatedNumber'
+import {
+  Bounce,
+  Pulse,
+  PulseDot,
+  fading,
+  fadingStagger,
+} from '../components/AttentionSeekers'
+import { Button } from '../components/Button'
+import {
+  MagneticButton,
+  ScrollReveal,
+  TiltSpotlightCard,
+} from '../components/MotionPrimitives'
+import { useKodi } from '../context/KodiContext'
+
+const Building3DViewer = lazy(() =>
+  import('../components/Building3DViewer').then((module) => ({
+    default: module.Building3DViewer,
+  })),
+)
+
+type StageMode = 'landlord' | 'caretaker' | 'building'
+
+interface BentoFeature {
+  title: string
+  description: string
+  icon: LucideIcon
+  span: string
+  visual?: 'meters' | 'audit' | 'whatsapp'
+}
+
+interface BandFeature {
+  title: string
+  description: string
+  icon: LucideIcon
+}
+
+const bandFeatures: BandFeature[] = [
+  {
+    title: 'Property Management',
+    description: 'Units, rent rolls, and occupancy in one calm ledger.',
+    icon: Building2,
+  },
+  {
+    title: 'Multi-Owner Portfolios',
+    description: 'Isolated owner accounts with scoped caretaker access.',
+    icon: Users,
+  },
+  {
+    title: 'Landlord Command',
+    description: 'KPIs, KPLC recovery, and expense control at a glance.',
+    icon: LayoutDashboard,
+  },
+  {
+    title: 'Caretaker Field App',
+    description: 'Meter readings, photo proof, and on-site expenses.',
+    icon: KeyRound,
+  },
+]
+
+const bentoFeatures: BentoFeature[] = [
+  {
+    title: 'Multi-Owner Isolated Workspaces',
+    description:
+      'Separate house owners register independent portfolios while caretakers receive field-only meter access for the buildings they serve.',
+    icon: Users,
+    span: 'lg:col-span-7',
+  },
+  {
+    title: 'Dual Water (m³) & Electricity (kWh) Metering',
+    description:
+      'Per-building utility rules support sub-metered kWh, a fixed flat fee, or direct KPLC prepaid tokens.',
+    icon: Gauge,
+    span: 'lg:col-span-5',
+    visual: 'meters',
+  },
+  {
+    title: 'Bulk KPLC vs. Tenant Recovery Audit',
+    description:
+      'Compare monthly postpaid KPLC expenses against the total electricity billed to tenants to catch unrecovered power losses.',
+    icon: Zap,
+    span: 'lg:col-span-5',
+    visual: 'audit',
+  },
+  {
+    title: 'One-Tap WhatsApp Itemized Receipts',
+    description:
+      'Send tenants a clean, itemized receipt with the M-Pesa reference, utility lines, and balance due in a single tap.',
+    icon: MessageCircle,
+    span: 'lg:col-span-7',
+    visual: 'whatsapp',
+  },
+]
+
+const capabilities = [
+  'Isolated Owner Accounts',
+  'Water (m³) + KPLC (kWh)',
+  'WhatsApp Receipts',
+]
+
+const KES_FORMAT = new Intl.NumberFormat('en-KE', { maximumFractionDigits: 0 })
+
+function kes(value: number): string {
+  return `KES ${KES_FORMAT.format(value)}`
+}
+
+function MetricRow({
+  label,
+  value,
+  tone = 'default',
+}: {
+  label: string
+  value: string
+  tone?: 'default' | 'success' | 'warning' | 'accent'
+}) {
+  const toneClass =
+    tone === 'success'
+      ? 'text-success'
+      : tone === 'warning'
+        ? 'text-warning'
+        : tone === 'accent'
+          ? 'text-primary'
+          : 'text-text'
+
+  return (
+    <div className="flex items-center justify-between gap-sm border-b border-border py-sm last:border-b-0">
+      <span className="text-label text-text-muted">{label}</span>
+      <span className={`text-amount tabular-nums ${toneClass}`}>{value}</span>
+    </div>
+  )
+}
+
+function StageToggle({
+  mode,
+  onChange,
+}: {
+  mode: StageMode
+  onChange: (mode: StageMode) => void
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Product stage view"
+      className="grid grid-cols-3 gap-xs rounded-full border border-border bg-background p-xs"
+    >
+      <button
+        type="button"
+        aria-pressed={mode === 'landlord'}
+        onClick={() => onChange('landlord')}
+        className={`focus-ring rounded-full px-xs py-xs text-caption leading-tight sm:px-sm ${
+          mode === 'landlord'
+            ? 'bg-primary text-primary-contrast shadow-card'
+            : 'text-text-muted hover:bg-surface hover:text-text'
+        }`}
+      >
+        Landlord Cashflow View
+      </button>
+      <button
+        type="button"
+        aria-pressed={mode === 'caretaker'}
+        onClick={() => onChange('caretaker')}
+        className={`focus-ring rounded-full px-xs py-xs text-caption leading-tight sm:px-sm ${
+          mode === 'caretaker'
+            ? 'bg-primary text-primary-contrast shadow-card'
+            : 'text-text-muted hover:bg-surface hover:text-text'
+        }`}
+      >
+        Caretaker Meter View
+      </button>
+      <button
+        type="button"
+        aria-pressed={mode === 'building'}
+        onClick={() => onChange('building')}
+        className={`focus-ring rounded-full px-xs py-xs text-caption leading-tight sm:px-sm ${
+          mode === 'building'
+            ? 'bg-primary text-primary-contrast shadow-card'
+            : 'text-text-muted hover:bg-surface hover:text-text'
+        }`}
+      >
+        3D Building View
+      </button>
+    </div>
+  )
+}
+
+function CashflowStage() {
+  const { activePropertyMetrics, setActivePage } = useKodi()
+
+  return (
+    <div>
+      <div className="flex items-start justify-between gap-sm border-b border-border pb-md">
+        <div>
+          <p className="text-caption uppercase tracking-wide text-text-muted">Live cashflow</p>
+          <p className="mt-xs text-amount text-text">Active portfolio snapshot</p>
+        </div>
+        <span className="inline-flex items-center gap-xs rounded-full border border-success/25 bg-success/10 px-sm py-xs text-caption text-success">
+          <PulseDot />
+          Live Workspace
+        </span>
+      </div>
+
+      <div className="mt-xs">
+        <MetricRow
+          label="Gross expected"
+          value={kes(activePropertyMetrics.grossExpected)}
+        />
+        <MetricRow
+          label="Total collected"
+          value={kes(activePropertyMetrics.totalCollected)}
+          tone="success"
+        />
+        <MetricRow
+          label="Total expenses"
+          value={kes(activePropertyMetrics.totalExpenses)}
+          tone="warning"
+        />
+        <MetricRow
+          label="Net operating income"
+          value={kes(activePropertyMetrics.netOperatingIncome)}
+          tone="accent"
+        />
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setActivePage('workspace')}
+        className="focus-ring mt-md inline-flex items-center gap-xs rounded-md text-label text-secondary hover:text-primary"
+      >
+        Inspect Full Ledger <ArrowRight className="size-4" aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
+function RangeField({
+  id,
+  label,
+  value,
+  min,
+  max,
+  step,
+  hint,
+  onChange,
+}: {
+  id: string
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  hint: string
+  onChange: (value: number) => void
+}) {
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-sm">
+        <label htmlFor={id} className="text-label text-text">
+          {label}
+        </label>
+        <span className="text-amount tabular-nums text-text-muted">{value}</span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(event) => onChange(Number(event.target.value))}
+        className="focus-ring mt-sm w-full accent-accent"
+      />
+      <p className="mt-xs text-caption text-text-muted">{hint}</p>
+    </div>
+  )
+}
+
+function CaretakerStage() {
+  const [water, setWater] = useState(12)
+  const [electricity, setElectricity] = useState(84)
+
+  const rent = 14500
+  const garbage = 300
+  const waterCost = water * 150
+  const electricityCost = electricity * 28
+  const total = rent + garbage + waterCost + electricityCost
+
+  return (
+    <div>
+      <div className="flex items-start justify-between gap-sm border-b border-border pb-md">
+        <div>
+          <p className="text-caption uppercase tracking-wide text-text-muted">
+            Live bill simulator
+          </p>
+          <p className="mt-xs text-amount text-text">B2 · 1 Bedroom</p>
+        </div>
+        <span className="rounded-full border border-accent/30 bg-accent-soft px-sm py-xs text-caption text-accent-text">
+          Field view
+        </span>
+      </div>
+
+      <div className="mt-md space-y-md">
+        <RangeField
+          id="showcase-water"
+          label="Water consumed"
+          value={water}
+          min={0}
+          max={40}
+          step={1}
+          hint="0–40 m³ @ KES 150/m³"
+          onChange={setWater}
+        />
+        <RangeField
+          id="showcase-electricity"
+          label="Electricity consumed"
+          value={electricity}
+          min={0}
+          max={250}
+          step={5}
+          hint="0–250 kWh @ KES 28/kWh"
+          onChange={setElectricity}
+        />
+      </div>
+
+      <div className="pulse-box mt-md rounded-md border border-border bg-background p-sm">
+        <MetricRow label="Rent" value={kes(rent)} />
+        <MetricRow label={`Water · ${water} m³`} value={kes(waterCost)} />
+        <MetricRow label={`Electricity · ${electricity} kWh`} value={kes(electricityCost)} />
+        <MetricRow label="Garbage" value={kes(garbage)} />
+        <div className="flex items-center justify-between gap-sm pt-sm">
+          <span className="text-label text-text">Grand total</span>
+          <AnimatedNumber value={total} prefix="KES " className="text-kpi text-primary" />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ProductStage() {
+  const [mode, setMode] = useState<StageMode>('landlord')
+
+  return (
+    <div className="pulse-box rounded-lg border border-border bg-surface p-md shadow-elevated">
+      <StageToggle mode={mode} onChange={setMode} />
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={mode}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className="mt-md"
+        >
+          {mode === 'landlord' ? (
+            <CashflowStage />
+          ) : mode === 'caretaker' ? (
+            <CaretakerStage />
+          ) : (
+            <Suspense
+              fallback={
+                <div className="flex h-[340px] items-center justify-center text-caption text-text-muted">
+                  Loading 3D Building...
+                </div>
+              }
+            >
+              <Building3DViewer />
+            </Suspense>
+          )}
+        </motion.div>
+      </AnimatePresence>
+    </div>
+  )
+}
+
+function BentoVisual({ visual }: { visual: BentoFeature['visual'] }) {
+  if (visual === 'meters') {
+    return (
+      <div className="space-y-xs">
+        <div className="flex items-center justify-between rounded-sm border border-border bg-background px-sm py-xs">
+          <span className="text-caption text-text-muted">Sub-metered kWh</span>
+          <span className="text-amount text-text">per unit</span>
+        </div>
+        <div className="flex items-center justify-between rounded-sm border border-border bg-background px-sm py-xs">
+          <span className="text-caption text-text-muted">Fixed flat fee</span>
+          <span className="text-amount text-text">monthly</span>
+        </div>
+        <div className="flex items-center justify-between rounded-sm border border-border bg-background px-sm py-xs">
+          <span className="text-caption text-text-muted">Direct KPLC</span>
+          <span className="text-amount text-text">prepaid</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (visual === 'audit') {
+    return (
+      <div className="rounded-sm border border-border bg-background p-sm">
+        <div className="flex items-center justify-between text-caption">
+          <span className="text-text-muted">Bulk KPLC</span>
+          <span className="text-amount text-warning">KES 36,400</span>
+        </div>
+        <div className="mt-xs h-1.5 rounded-full bg-surface">
+          <div className="h-full w-full rounded-full bg-warning/70" />
+        </div>
+        <div className="mt-sm flex items-center justify-between text-caption">
+          <span className="text-text-muted">Tenant recovery</span>
+          <span className="text-amount text-success">KES 29,120</span>
+        </div>
+        <div className="mt-xs h-1.5 rounded-full bg-surface">
+          <div className="h-full w-4/5 rounded-full bg-success/70" />
+        </div>
+      </div>
+    )
+  }
+
+  if (visual === 'whatsapp') {
+    return <WhatsAppReceipt />
+  }
+
+  return null
+}
+
+function WhatsAppReceipt() {
+  return (
+    <div className="rounded-md border border-border bg-background p-sm">
+      <div className="flex items-center gap-xs border-b border-border pb-xs">
+        <MessageCircle className="size-4 text-success" aria-hidden="true" />
+        <span className="text-caption text-text">WhatsApp receipt · B2</span>
+      </div>
+      <div className="mt-xs space-y-xs">
+        <div className="flex items-center justify-between text-caption">
+          <span className="text-text-muted">M-Pesa ref</span>
+          <span className="text-amount text-text">QGH5T8B2D</span>
+        </div>
+        <div className="flex items-center justify-between text-caption">
+          <span className="text-text-muted">Rent + utilities</span>
+          <span className="text-amount text-text">KES 20,392</span>
+        </div>
+        <div className="flex items-center justify-between text-caption">
+          <span className="text-text-muted">Balance due</span>
+          <span className="text-amount text-success">KES 0</span>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function LandingShowcase() {
+  const { setActivePage, openAuthModal } = useKodi()
+
+  return (
+    <div>
+      <section className="bg-background">
+        <div className="mx-auto grid max-w-page items-center gap-xl px-md pb-xl pt-xl lg:grid-cols-12 lg:px-lg lg:pt-2xl">
+          <motion.div
+            variants={fadingStagger}
+            initial="hidden"
+            animate="show"
+            className="min-w-0 lg:col-span-6"
+          >
+            <motion.span
+              variants={fading}
+              className="inline-flex items-center gap-sm rounded-full border border-accent/40 bg-accent-soft px-md py-xs text-accent"
+            >
+              <Sparkles className="size-4" aria-hidden="true" />
+              <span className="text-caption uppercase tracking-wide">
+                Multi-owner property & utility OS
+              </span>
+            </motion.span>
+
+            <motion.h1 variants={fading} className="mt-lg text-hero text-primary">
+              Every shilling, meter, and unit—in motion.
+            </motion.h1>
+
+            <motion.p
+              variants={fading}
+              className="mt-md max-w-copy text-body text-text-muted"
+            >
+              KodiFlow gives Kenyan landlords and caretakers one calm ledger for rent,
+              sub-metered water and electricity, garbage fees, and building expenses across
+              isolated owner accounts.
+            </motion.p>
+
+            <motion.div
+              variants={fading}
+              className="mt-xl flex flex-col gap-sm sm:flex-row sm:items-center"
+            >
+              <Pulse className="w-full sm:w-auto">
+                <MagneticButton className="w-full sm:w-auto">
+                  <Button
+                    variant="accent"
+                    pressable
+                    onClick={() => setActivePage('workspace')}
+                    className="w-full px-lg py-md sm:w-auto"
+                    aria-label="Explore the live KodiFlow workspace"
+                  >
+                    Explore Live Workspace
+                    <Bounce axis="x">
+                      <ArrowRight className="size-4" aria-hidden="true" />
+                    </Bounce>
+                  </Button>
+                </MagneticButton>
+              </Pulse>
+              <Button
+                pressable
+                variant="secondary"
+                className="px-lg py-md"
+                onClick={() => openAuthModal('signup')}
+              >
+                Create Owner Account
+                <ArrowUpRight className="size-4" aria-hidden="true" />
+              </Button>
+            </motion.div>
+
+            <motion.div
+              variants={fading}
+              className="mt-lg flex flex-wrap items-center gap-sm font-mono text-caption tabular-nums text-text-muted"
+            >
+              {capabilities.map((capability, index) => (
+                <span key={capability} className="inline-flex items-center gap-sm">
+                  {index > 0 ? (
+                    <span aria-hidden="true" className="text-accent">
+                      ·
+                    </span>
+                  ) : null}
+                  {capability}
+                </span>
+              ))}
+            </motion.div>
+          </motion.div>
+
+          <motion.div
+            className="min-w-0 lg:col-span-6"
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5, ease: 'easeOut', delay: 0.1 }}
+          >
+            <motion.div
+              animate={{ y: [0, -6, 0] }}
+              transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
+            >
+              <ProductStage />
+            </motion.div>
+          </motion.div>
+        </div>
+
+        <div className="flex justify-center pb-md">
+          <a
+            href="#features"
+            aria-label="Scroll to the product features"
+            className="focus-ring rounded-full p-xs text-primary hover:bg-surface-subtle"
+          >
+            <Bounce>
+              <ChevronDown className="size-5" aria-hidden="true" />
+            </Bounce>
+          </a>
+        </div>
+      </section>
+
+      <section aria-label="Platform pillars" className="bg-surface-subtle">
+        <div className="mx-auto grid max-w-page gap-lg px-md py-xl sm:grid-cols-2 lg:grid-cols-4 lg:px-lg">
+          {bandFeatures.map((feature, index) => {
+            const Icon = feature.icon
+            return (
+              <ScrollReveal key={feature.title} delay={index * 0.05}>
+                <div className="flex h-full flex-col items-start gap-sm">
+                  <span className="flex size-11 items-center justify-center rounded-full border border-primary/15 bg-surface text-primary shadow-card">
+                    <Icon className="size-5" aria-hidden="true" />
+                  </span>
+                  <h2 className="text-section text-primary">{feature.title}</h2>
+                  <p className="text-caption text-text-muted">{feature.description}</p>
+                </div>
+              </ScrollReveal>
+            )
+          })}
+        </div>
+      </section>
+
+      <section id="features" className="mx-auto max-w-page px-md py-2xl lg:px-lg">
+        <div className="flex flex-col gap-md md:flex-row md:items-end md:justify-between">
+          <div>
+            <p className="text-caption uppercase tracking-wide text-primary">Product surface</p>
+            <h2 className="mt-xs text-title text-primary">Built for the whole rental cycle.</h2>
+          </div>
+          <p className="max-w-copy text-body text-text-muted">
+            One connected operating layer for owners, caretakers, tenants, and the meters between
+            them.
+          </p>
+        </div>
+
+        <div className="mt-lg grid gap-lg lg:grid-cols-12">
+          {bentoFeatures.map((feature) => {
+            const Icon = feature.icon
+            return (
+              <ScrollReveal key={feature.title} className={feature.span}>
+                <TiltSpotlightCard className="h-full">
+                  <article className="spotlight-card pulse-box flex h-full flex-col rounded-md border border-border bg-surface p-lg shadow-card hover:border-accent hover:shadow-elevated">
+                    <div className="flex items-start justify-between gap-sm">
+                      <span className="flex size-10 items-center justify-center rounded-md bg-accent-soft text-accent-text">
+                        <Icon className="size-5" aria-hidden="true" />
+                      </span>
+                      <ArrowUpRight className="size-4 text-text-muted" aria-hidden="true" />
+                    </div>
+                    <h3 className="mt-md text-section text-primary">{feature.title}</h3>
+                    <p className="mt-xs text-body text-text-muted">{feature.description}</p>
+                    {feature.visual ? (
+                      <div className="mt-md flex-1">
+                        <BentoVisual visual={feature.visual} />
+                      </div>
+                    ) : null}
+                  </article>
+                </TiltSpotlightCard>
+              </ScrollReveal>
+            )
+          })}
+        </div>
+      </section>
+    </div>
+  )
+}

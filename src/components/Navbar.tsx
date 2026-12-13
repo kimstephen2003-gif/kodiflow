@@ -1,0 +1,290 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  AnimatePresence,
+  motion,
+  useMotionValueEvent,
+  useScroll,
+} from 'motion/react'
+import {
+  ArrowRight,
+  Building,
+  Check,
+  ChevronDown,
+  KeyRound,
+  LayoutGrid,
+  LogOut,
+  Moon,
+  PanelsTopLeft,
+  ShieldCheck,
+  Sun,
+  UserRound,
+} from 'lucide-react'
+import { useKodi } from '../context/KodiContext'
+import { getInitials } from '../lib/format'
+import { buildingLabel } from '../lib/workspaces'
+import type { NavView, Role, Workspace } from '../types/kodi'
+import { Bounce, Pulse } from './AttentionSeekers'
+import { Button } from './Button'
+import { MagneticButton } from './MotionPrimitives'
+import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
+
+const viewOptions: SegmentedOption<NavView>[] = [
+  { value: 'showcase', label: 'Product Showcase', icon: LayoutGrid },
+  { value: 'workspace', label: 'Live Workspace', icon: PanelsTopLeft, statusDot: true },
+]
+
+const roleOptions: SegmentedOption<Role>[] = [
+  { value: 'landlord', label: 'Landlord', icon: ShieldCheck },
+  { value: 'caretaker', label: 'Caretaker', icon: KeyRound },
+]
+
+function workspaceUnitCount(workspace: Workspace): number {
+  return workspace.properties.reduce((sum, property) => sum + property.units.length, 0)
+}
+
+export function Navbar() {
+  const {
+    activePage,
+    setActivePage,
+    activeRole,
+    setActiveRole,
+    activeWorkspace,
+    selectWorkspace,
+    theme,
+    toggleTheme,
+    workspaces,
+    user,
+    openAuthModal,
+    signOut,
+  } = useKodi()
+  const [ownerMenuOpen, setOwnerMenuOpen] = useState(false)
+  const ownerMenuRef = useRef<HTMLDivElement>(null)
+  const roleDisabled = activePage === 'showcase'
+  const { scrollY } = useScroll()
+  const [condensed, setCondensed] = useState(false)
+
+  useMotionValueEvent(scrollY, 'change', (latest) => {
+    setCondensed(latest > 24)
+  })
+
+  useEffect(() => {
+    if (!ownerMenuOpen) {
+      return
+    }
+
+    function handlePointerDown(event: PointerEvent) {
+      if (ownerMenuRef.current && !ownerMenuRef.current.contains(event.target as Node)) {
+        setOwnerMenuOpen(false)
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setOwnerMenuOpen(false)
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [ownerMenuOpen])
+
+  return (
+    <motion.header
+      initial={false}
+      animate={{ height: condensed ? 'var(--nav-height-condensed)' : 'var(--nav-height)' }}
+      transition={{ duration: 0.24, ease: 'easeOut' }}
+      className="navbar-glass sticky top-0 z-40 overflow-visible border-b border-border text-text"
+    >
+      <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 lg:px-6">
+        <div className="flex shrink-0 items-center">
+          <button
+            type="button"
+            onClick={() => setActivePage('showcase')}
+            className="focus-ring flex shrink-0 items-center gap-sm whitespace-nowrap rounded-md p-xs text-left text-text hover:bg-surface-subtle"
+            aria-label="KodiFlow home"
+          >
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary text-primary-contrast shadow-card">
+              <Building className="size-5" aria-hidden="true" />
+            </span>
+            <span className="hidden min-w-0 flex-col sm:flex">
+              <span className="text-section">
+                Kodi<span className="text-accent">Flow</span>
+              </span>
+              <span className="text-caption font-normal text-text-muted">
+                Property operations
+              </span>
+            </span>
+          </button>
+        </div>
+
+        <div className="flex shrink-0 items-center whitespace-nowrap">
+          <SegmentedControl<NavView>
+            ariaLabel="Workspace view"
+            value={activePage}
+            options={viewOptions}
+            onChange={setActivePage}
+            labelVisibility="lg"
+            layoutId="navbar-view-pill"
+          />
+        </div>
+
+        <div className="flex min-w-0 items-center justify-end gap-2">
+          <div ref={ownerMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={ownerMenuOpen}
+              aria-label={`Owner workspace: ${activeWorkspace.name}, ${buildingLabel(activeWorkspace.properties.length)}`}
+              onClick={() => setOwnerMenuOpen((open) => !open)}
+              className="focus-ring flex h-10 max-w-[180px] shrink-0 items-center gap-2 whitespace-nowrap rounded-md border border-border bg-surface px-sm text-left text-text hover:border-accent/50 hover:bg-surface-subtle"
+            >
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-primary text-caption text-primary-contrast">
+                {getInitials(activeWorkspace.name)}
+              </span>
+              <span className="hidden min-w-0 truncate text-label lg:block">
+                {activeWorkspace.name}
+              </span>
+              <ChevronDown className="size-4 shrink-0 text-text-muted" aria-hidden="true" />
+            </button>
+
+            <AnimatePresence>
+              {ownerMenuOpen ? (
+                <motion.div
+                  key="owner-menu"
+                  role="menu"
+                  aria-label="Owner workspaces"
+                  initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  className="fixed left-sm right-sm top-[calc(var(--nav-height)+var(--space-sm))] z-50 origin-top-right overflow-hidden rounded-md border border-border bg-surface p-xs text-text shadow-elevated sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-sm sm:w-72"
+                >
+                <p className="px-sm py-xs text-caption uppercase tracking-wide text-text-muted">
+                  Owner workspaces
+                </p>
+                {workspaces.map((workspace) => {
+                  const isActive = workspace.id === activeWorkspace.id
+                  const units = workspaceUnitCount(workspace)
+
+                  return (
+                    <button
+                      key={workspace.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      onClick={() => {
+                        selectWorkspace(workspace.id)
+                        setOwnerMenuOpen(false)
+                      }}
+                      className={`focus-ring flex w-full items-start gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle ${
+                        isActive ? 'bg-surface-subtle' : ''
+                      }`}
+                    >
+                      <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-primary text-caption text-primary-contrast">
+                        {getInitials(workspace.name)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-label text-text">
+                          {workspace.name}
+                        </span>
+                        <span className="block text-caption font-normal text-text-muted">
+                          {buildingLabel(workspace.properties.length)} · {units} units
+                        </span>
+                      </span>
+                      {isActive ? (
+                        <Check className="mt-xs size-4 shrink-0 text-accent" aria-hidden="true" />
+                      ) : null}
+                    </button>
+                  )
+                })}
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+          </div>
+
+          <div
+            className="shrink-0 whitespace-nowrap"
+            title={
+              roleDisabled
+                ? 'Switch to Live Workspace to preview roles'
+                : 'Preview the workspace as a landlord or caretaker'
+            }
+          >
+            <SegmentedControl<Role>
+              ariaLabel="Role preview"
+              value={activeRole}
+              options={roleOptions}
+              onChange={setActiveRole}
+              labelVisibility="2xl"
+              disabled={roleDisabled}
+              layoutId="navbar-role-pill"
+            />
+          </div>
+
+          <Pulse className="hidden shrink-0 md:inline-flex">
+            <MagneticButton>
+              <Button
+                variant="accent"
+                pressable
+                className="shrink-0 whitespace-nowrap"
+                onClick={() => {
+                  setActivePage('showcase')
+                  window.scrollTo({ top: 0, behavior: 'smooth' })
+                }}
+              >
+                Book a Viewing
+                <Bounce axis="x">
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                </Bounce>
+              </Button>
+            </MagneticButton>
+          </Pulse>
+
+          {user ? (
+            <button
+              type="button"
+              onClick={() => {
+                void signOut()
+              }}
+              title={user.email ? `Signed in as ${user.email}` : 'Sign out'}
+              aria-label="Sign out of owner account"
+              className="focus-ring inline-flex h-10 shrink-0 items-center gap-xs rounded-full border border-border bg-surface px-sm text-label text-text hover:border-accent/50 hover:bg-surface-subtle"
+            >
+              <LogOut className="size-4" aria-hidden="true" />
+              <span className="hidden xl:inline">Sign Out</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openAuthModal('signin')}
+              aria-label="Owner sign in"
+              className="focus-ring inline-flex h-10 shrink-0 items-center gap-xs rounded-full border border-border bg-surface px-sm text-label text-text hover:border-accent/50 hover:bg-surface-subtle"
+            >
+              <UserRound className="size-4" aria-hidden="true" />
+              <span className="hidden xl:inline">Owner Sign In</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="focus-ring inline-flex size-10 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text hover:border-accent/50 hover:bg-surface-subtle"
+          >
+            {theme === 'dark' ? (
+              <Sun className="size-4" aria-hidden="true" />
+            ) : (
+              <Moon className="size-4" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      </div>
+    </motion.header>
+  )
+}

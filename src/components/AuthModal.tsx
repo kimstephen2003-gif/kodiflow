@@ -1,0 +1,429 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import {
+  AlertCircle,
+  ArrowRight,
+  Building2,
+  Eye,
+  EyeOff,
+  Loader2,
+  LockKeyhole,
+  Mail,
+  Plus,
+  UserRound,
+  X,
+} from 'lucide-react'
+import { Button } from './Button'
+import { useKodi } from '../context/KodiContext'
+import { isSupabaseConfigured } from '../lib/supabase'
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+interface FieldErrors {
+  ownerName?: string
+  email?: string
+  password?: string
+}
+
+function inputClass(hasError: boolean, rightPadding = 'pr-sm'): string {
+  return `focus-ring mt-xs w-full rounded-sm border bg-background py-sm pl-2xl ${rightPadding} text-label text-text placeholder:text-text-muted ${
+    hasError
+      ? 'border-danger hover:border-danger focus-ring-danger'
+      : 'border-border hover:border-secondary/40'
+  }`
+}
+
+export function AuthModal() {
+  const {
+    isAuthModalOpen,
+    authMode,
+    setAuthMode,
+    closeAuthModal,
+    signIn,
+    signUp,
+    setActivePage,
+  } = useKodi()
+  const [ownerName, setOwnerName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  const [formError, setFormError] = useState('')
+  const [info, setInfo] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (!isAuthModalOpen) {
+      return
+    }
+
+    setFieldErrors({})
+    setFormError('')
+    setInfo('')
+  }, [isAuthModalOpen])
+
+  useEffect(() => {
+    if (!isAuthModalOpen) {
+      return
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        closeAuthModal()
+      }
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [isAuthModalOpen, closeAuthModal])
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    const nextErrors: FieldErrors = {}
+
+    if (authMode === 'signup' && !ownerName.trim()) {
+      nextErrors.ownerName = 'Owner or company name is required.'
+    }
+
+    if (!email.trim()) {
+      nextErrors.email = 'Email is required.'
+    } else if (!EMAIL_PATTERN.test(email.trim())) {
+      nextErrors.email = 'Enter a valid email address.'
+    }
+
+    if (!password) {
+      nextErrors.password = 'Password is required.'
+    } else if (password.length < 6) {
+      nextErrors.password = 'Password must be at least 6 characters.'
+    }
+
+    setFieldErrors(nextErrors)
+
+    if (Object.keys(nextErrors).length > 0) {
+      return
+    }
+
+    setIsSubmitting(true)
+    setFormError('')
+    setInfo('')
+
+    try {
+      if (authMode === 'signin') {
+        await signIn(email, password)
+        closeAuthModal()
+        setActivePage('workspace')
+      } else {
+        const hasSession = await signUp(ownerName, email, password)
+
+        if (hasSession) {
+          closeAuthModal()
+          setActivePage('workspace')
+        } else {
+          setInfo(
+            'Account created. Check your inbox to confirm your email, then sign in to open your workspace.',
+          )
+          setAuthMode('signin')
+          setPassword('')
+        }
+      }
+    } catch (error) {
+      setFormError(
+        error instanceof Error ? error.message : 'Authentication failed. Please try again.',
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <AnimatePresence>
+      {isAuthModalOpen ? (
+        <motion.div
+          key="auth-modal"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-text/40 p-md"
+        >
+          <button
+            type="button"
+            aria-label="Close authentication modal"
+            onClick={closeAuthModal}
+            className="absolute inset-0"
+          />
+
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="auth-modal-title"
+            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+            transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+            className="pulse-box relative max-h-screen w-full max-w-copy overflow-y-auto rounded-lg border border-border bg-surface p-lg shadow-elevated"
+          >
+            <div className="flex items-start justify-between gap-sm border-b border-border pb-md">
+              <div>
+                <p className="flex items-center gap-xs text-caption uppercase tracking-wide text-accent">
+                  <Building2 className="size-3.5" aria-hidden="true" />
+                  Owner workspace
+                </p>
+                <h2 id="auth-modal-title" className="mt-xs text-section text-primary">
+                  {authMode === 'signin' ? 'Owner Sign In' : 'Create Owner Account'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={closeAuthModal}
+                aria-label="Close authentication modal"
+                className="focus-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-background hover:text-text"
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Authentication mode"
+              className="mt-md grid grid-cols-2 gap-xs rounded-full border border-border bg-background p-xs"
+            >
+              {(['signin', 'signup'] as const).map((mode) => {
+                const isActive = authMode === mode
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setAuthMode(mode)
+                      setFieldErrors({})
+                      setFormError('')
+                    }}
+                    className={`focus-ring relative rounded-full px-sm py-xs text-label ${
+                      isActive
+                        ? 'text-primary-contrast'
+                        : 'text-text-muted hover:bg-surface hover:text-text'
+                    }`}
+                  >
+                    {isActive ? (
+                      <motion.span
+                        layoutId="auth-mode-pill"
+                        transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-full bg-primary"
+                      />
+                    ) : null}
+                    <span className="relative z-10">
+                      {mode === 'signin' ? 'Sign In' : 'Create Owner Account'}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            {!isSupabaseConfigured ? (
+              <p
+                role="status"
+                className="mt-md rounded-sm border border-warning/30 bg-warning/10 p-sm text-caption text-warning"
+              >
+                Cloud sync is not configured in this environment. Set{' '}
+                <span className="font-mono">VITE_SUPABASE_URL</span> and{' '}
+                <span className="font-mono">VITE_SUPABASE_PUBLISHABLE_KEY</span> to enable owner
+                accounts. The demo workspace stays fully available.
+              </p>
+            ) : null}
+
+            <form
+              onSubmit={handleSubmit}
+              noValidate
+              aria-busy={isSubmitting}
+              className="mt-md space-y-md"
+            >
+              <AnimatePresence initial={false} mode="wait">
+                {authMode === 'signup' ? (
+                  <motion.div
+                    key="owner-name-field"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ duration: 0.2, ease: 'easeOut' }}
+                    className="overflow-hidden"
+                  >
+                    <label htmlFor="auth-owner-name" className="text-label text-text">
+                      Owner / Company Name
+                    </label>
+                    <div className="relative">
+                      <UserRound
+                        className="pointer-events-none absolute left-sm top-1/2 z-10 size-4 -translate-y-1/2 text-text-muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="auth-owner-name"
+                        name="ownerName"
+                        value={ownerName}
+                        onChange={(event) => {
+                          setOwnerName(event.target.value)
+                          setFieldErrors((current) => ({ ...current, ownerName: undefined }))
+                          setFormError('')
+                        }}
+                        placeholder="e.g. Kamau Properties Ltd"
+                        autoComplete="organization"
+                        aria-invalid={Boolean(fieldErrors.ownerName)}
+                        aria-describedby={
+                          fieldErrors.ownerName ? 'auth-owner-name-error' : undefined
+                        }
+                        className={inputClass(Boolean(fieldErrors.ownerName))}
+                      />
+                    </div>
+                    {fieldErrors.ownerName ? (
+                      <p id="auth-owner-name-error" className="mt-xs text-caption text-danger">
+                        {fieldErrors.ownerName}
+                      </p>
+                    ) : null}
+                  </motion.div>
+                ) : null}
+              </AnimatePresence>
+
+              <div>
+                <label htmlFor="auth-email" className="text-label text-text">
+                  Email
+                </label>
+                <div className="relative">
+                  <Mail
+                    className="pointer-events-none absolute left-sm top-1/2 z-10 size-4 -translate-y-1/2 text-text-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="auth-email"
+                    name="email"
+                    type="email"
+                    value={email}
+                    onChange={(event) => {
+                      setEmail(event.target.value)
+                      setFieldErrors((current) => ({ ...current, email: undefined }))
+                      setFormError('')
+                    }}
+                    placeholder="you@example.com"
+                    autoComplete="email"
+                    aria-invalid={Boolean(fieldErrors.email)}
+                    aria-describedby={fieldErrors.email ? 'auth-email-error' : undefined}
+                    className={inputClass(Boolean(fieldErrors.email))}
+                  />
+                </div>
+                {fieldErrors.email ? (
+                  <p id="auth-email-error" className="mt-xs text-caption text-danger">
+                    {fieldErrors.email}
+                  </p>
+                ) : null}
+              </div>
+
+              <div>
+                <label htmlFor="auth-password" className="text-label text-text">
+                  Password
+                </label>
+                <div className="relative">
+                  <LockKeyhole
+                    className="pointer-events-none absolute left-sm top-1/2 z-10 size-4 -translate-y-1/2 text-text-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="auth-password"
+                    name="password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(event) => {
+                      setPassword(event.target.value)
+                      setFieldErrors((current) => ({ ...current, password: undefined }))
+                      setFormError('')
+                    }}
+                    placeholder={authMode === 'signup' ? 'At least 6 characters' : 'Your password'}
+                    autoComplete={
+                      authMode === 'signup' ? 'new-password' : 'current-password'
+                    }
+                    aria-invalid={Boolean(fieldErrors.password)}
+                    aria-describedby={
+                      fieldErrors.password ? 'auth-password-error' : undefined
+                    }
+                    className={inputClass(Boolean(fieldErrors.password), 'pr-2xl')}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((current) => !current)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                {fieldErrors.password ? (
+                  <p id="auth-password-error" className="mt-xs text-caption text-danger">
+                    {fieldErrors.password}
+                  </p>
+                ) : null}
+              </div>
+
+              {formError ? (
+                <motion.p
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  role="alert"
+                  className="flex items-start gap-xs rounded-sm border border-danger/30 bg-danger/10 p-sm text-caption text-danger"
+                >
+                  <AlertCircle className="mt-px size-4 shrink-0" aria-hidden="true" />
+                  {formError}
+                </motion.p>
+              ) : null}
+
+              {info ? (
+                <p
+                  role="status"
+                  className="rounded-sm border border-success/30 bg-success/10 p-sm text-caption text-success"
+                >
+                  {info}
+                </p>
+              ) : null}
+
+              <Button
+                type="submit"
+                disabled={!isSupabaseConfigured || isSubmitting}
+                className="w-full"
+              >
+                {isSubmitting ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : authMode === 'signin' ? (
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                ) : (
+                  <Plus className="size-4" aria-hidden="true" />
+                )}
+                {isSubmitting
+                  ? authMode === 'signin'
+                    ? 'Signing in…'
+                    : 'Creating account…'
+                  : authMode === 'signin'
+                    ? 'Sign In'
+                    : 'Create Owner Account'}
+              </Button>
+
+              <p className="text-center text-caption text-text-muted">
+                No account needed to explore.{' '}
+                <button
+                  type="button"
+                  onClick={closeAuthModal}
+                  className="focus-ring rounded-sm font-semibold text-accent hover:text-accent-hover"
+                >
+                  Continue in demo mode
+                </button>
+              </p>
+            </form>
+          </motion.div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
+  )
+}
