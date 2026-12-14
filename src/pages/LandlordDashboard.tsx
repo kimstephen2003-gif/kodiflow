@@ -78,6 +78,20 @@ type KpiTone = 'primary' | 'success' | 'warning' | 'danger' | 'accent'
 
 const pillSpring = { type: 'spring', stiffness: 420, damping: 34 } as const
 
+function clickableRowProps(onActivate: () => void, label: string) {
+  return {
+    tabIndex: 0,
+    'aria-label': label,
+    onClick: onActivate,
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        onActivate()
+      }
+    },
+  }
+}
+
 const unitFilters: { value: UnitFilter; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'occupied', label: 'Occupied' },
@@ -1977,16 +1991,7 @@ export function LandlordDashboard() {
   })
 
   function openUnit(billing: UnitBilling) {
-    if (billing.unit.status === 'occupied') {
-      setSelectedUnitId(billing.unit.id)
-    }
-  }
-
-  function handleRowKeyDown(event: KeyboardEvent, billing: UnitBilling) {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      openUnit(billing)
-    }
+    setUnitModal({ open: true, unitId: billing.unit.id })
   }
 
   function handleExportOwnerCsv() {
@@ -2286,19 +2291,11 @@ export function LandlordDashboard() {
           })}
           <button
             type="button"
-            onClick={() => setAddBuildingOpen(true)}
-            className="focus-ring inline-flex shrink-0 items-center gap-xs self-stretch rounded-full border border-dashed border-accent/60 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            Add Building
-          </button>
-          <button
-            type="button"
             onClick={() => setSetupWizardOpen(true)}
             className="focus-ring inline-flex shrink-0 items-center gap-xs self-stretch rounded-full border border-dashed border-accent/60 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
           >
-            <Building2 className="size-4" aria-hidden="true" />
-            Add Property Wizard
+            <Plus className="size-4" aria-hidden="true" />
+            Add Property
           </button>
           {activeProperty.id ? (
             <button
@@ -2585,19 +2582,11 @@ export function LandlordDashboard() {
                       return (
                         <tr
                           key={unit.id}
-                          tabIndex={isOccupied ? 0 : undefined}
-                          aria-label={
-                            isOccupied
-                              ? `Open invoice for unit ${unit.unitNumber}`
-                              : undefined
-                          }
-                          onClick={() => openUnit(billing)}
-                          onKeyDown={(event) => handleRowKeyDown(event, billing)}
-                          className={`border-t border-border ${
-                            isOccupied
-                              ? 'focus-ring cursor-pointer hover:bg-surface-subtle'
-                              : ''
-                          }`}
+                          {...clickableRowProps(
+                            () => openUnit(billing),
+                            `Edit unit ${unit.unitNumber}`,
+                          )}
+                          className="focus-ring cursor-pointer border-t border-border transition-colors hover:bg-surface-subtle"
                         >
                           <td className="px-lg py-md">
                             <p className="text-label text-text">{unit.unitNumber}</p>
@@ -2660,13 +2649,25 @@ export function LandlordDashboard() {
                           <td className="px-lg py-md">
                             <div className="flex flex-wrap items-center gap-xs">
                               <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                              <span onClick={(event) => event.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  onClick={() => openUnit(billing)}
+                                  className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
+                                >
+                                  <Pencil className="size-3.5" aria-hidden="true" />
+                                  {isOccupied || unit.tenantName ? 'Edit' : 'Assign Tenant'}
+                                </button>
+                              </span>
                               {isOccupied ? null : (
-                                <ConfirmDeleteButton
-                                  onConfirm={() => deleteUnit(unit.id)}
-                                  label="Delete"
-                                  confirmLabel="Confirm?"
-                                  ariaLabel={`Delete unit ${unit.unitNumber}`}
-                                />
+                                <span onClick={(event) => event.stopPropagation()}>
+                                  <ConfirmDeleteButton
+                                    onConfirm={() => deleteUnit(unit.id)}
+                                    label="Delete"
+                                    confirmLabel="Confirm?"
+                                    ariaLabel={`Delete unit ${unit.unitNumber}`}
+                                  />
+                                </span>
                               )}
                             </div>
                           </td>
