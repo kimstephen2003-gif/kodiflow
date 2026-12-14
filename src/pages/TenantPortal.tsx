@@ -971,6 +971,8 @@ function MpesaPayCard({
             : `M-Pesa STK · ${formatPhone(phone)}`,
       })
 
+      await payment.saved
+
       setReceipt({ reference, paymentId: payment.id, amount, phone })
       setStage('success')
       setMessage('Payment received. Your statement is updated.')

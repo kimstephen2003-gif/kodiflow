@@ -112,7 +112,7 @@ export interface KodiContextValue {
     propertyName: string,
     location: string,
   ) => Workspace
-  recordPayment: (input: RecordPaymentInput) => Payment
+  recordPayment: (input: RecordPaymentInput) => Payment & { saved: Promise<void> }
   deletePayment: (paymentId: string) => void
   previewBillingCycle: () => BillingCycleSummary
   startNewBillingCycle: () => Promise<BillingCycleSummary>
@@ -1339,6 +1339,99 @@ async function fetchCloudSnapshot(
   }
 }
 
+interface PublicSnapshot {
+  workspaces: Workspace[]
+  payments: Payment[]
+}
+
+// The zero-login tenant portal has no session, so it reads the shared portfolio
+// rows (allowed by the anon RLS policies) and matches a unit by phone number.
+async function fetchPublicSnapshot(client: SupabaseClient): Promise<PublicSnapshot> {
+  const { data: accountData, error: accountError } = await client
+    .from('owner_accounts')
+    .select('*')
+    .order('created_at', { ascending: true })
+
+  if (accountError) {
+    throw new Error(accountError.message)
+  }
+
+  const accounts = (accountData ?? []) as OwnerAccountRow[]
+
+  if (accounts.length === 0) {
+    return { workspaces: [], payments: [] }
+  }
+
+  const { data: propertyData, error: propertyError } = await client
+    .from('properties')
+    .select('*')
+    .in(
+      'owner_account_id',
+      accounts.map((account) => account.id),
+    )
+    .order('created_at', { ascending: true })
+
+  if (propertyError) {
+    throw new Error(propertyError.message)
+  }
+
+  const propertyRows = (propertyData ?? []) as PropertyRow[]
+  const propertyIds = propertyRows.map((property) => property.id)
+
+  if (propertyIds.length === 0) {
+    return { workspaces: rowsToWorkspaces(accounts, propertyRows, []), payments: [] }
+  }
+
+  const [unitsResult, paymentsResult] = await Promise.all([
+    client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
+    client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
+  ])
+
+  if (unitsResult.error) {
+    throw new Error(unitsResult.error.message)
+  }
+
+  if (paymentsResult.error) {
+    throw new Error(paymentsResult.error.message)
+  }
+
+  return {
+    workspaces: rowsToWorkspaces(
+      accounts,
+      propertyRows,
+      (unitsResult.data ?? []) as UnitRow[],
+    ),
+    payments: ((paymentsResult.data ?? []) as PaymentRow[]).map(rowToPayment),
+  }
+}
+
+// Keep payments recorded locally while a snapshot is in flight, but drop demo
+// rows that do not belong to the loaded portfolio.
+function mergeTenantPayments(
+  fetched: Payment[],
+  current: Payment[],
+  workspaces: Workspace[],
+): Payment[] {
+  const unitIds = new Set(
+    workspaces.flatMap((workspace) =>
+      workspace.properties.flatMap((property) => property.units.map((unit) => unit.id)),
+    ),
+  )
+  const merged = new Map<string, Payment>()
+
+  for (const payment of fetched) {
+    merged.set(payment.id, payment)
+  }
+
+  for (const payment of current) {
+    if (!merged.has(payment.id) && unitIds.has(payment.unitId)) {
+      merged.set(payment.id, payment)
+    }
+  }
+
+  return [...merged.values()]
+}
+
 /* ------------------------------------------------------------------ */
 /* Provider                                                            */
 /* ------------------------------------------------------------------ */
@@ -1382,6 +1475,8 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [syncError, setSyncError] = useState<string | null>(null)
   const signedInUserIdRef = useRef<string | null>(null)
   const syncRef = useRef<{ userId: string; promise: Promise<CloudSnapshot> } | null>(null)
+  const publicSyncRef = useRef<Promise<PublicSnapshot> | null>(null)
+  const publicLoadedRef = useRef(false)
   const clearedPortfolioRef = useRef(false)
   const clearedUserIdRef = useRef<string | null>(null)
   const rolledPeriodsRef = useRef<Set<string>>(new Set())
@@ -1598,6 +1693,50 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       active = false
     }
   }, [user])
+
+  // Load the shared portfolio for the zero-login tenant portal (no session).
+  // Runs once per page load, and again only if a signed-in owner signs out.
+  const tenantMode = tenantPortal !== null
+
+  useEffect(() => {
+    if (!supabase || !tenantMode || user || publicLoadedRef.current) {
+      return
+    }
+
+    const client = supabase
+    const promise = publicSyncRef.current ?? fetchPublicSnapshot(client)
+
+    publicSyncRef.current = promise
+    publicLoadedRef.current = true
+
+    promise
+      .then((snapshot) => {
+        if (snapshot.workspaces.length === 0) {
+          setSyncError('No cloud portfolio found. Showing demo data.')
+          return
+        }
+
+        setWorkspaces(snapshot.workspaces)
+        setPayments((current) =>
+          mergeTenantPayments(snapshot.payments, current, snapshot.workspaces),
+        )
+        setActiveWorkspaceId(snapshot.workspaces[0].id)
+        setActivePropertyId(snapshot.workspaces[0].properties[0]?.id ?? '')
+      })
+      .catch((error: unknown) => {
+        publicLoadedRef.current = false
+        setSyncError(
+          `Tenant portal data unavailable: ${
+            error instanceof Error ? error.message : 'unknown error'
+          }. Showing demo data.`,
+        )
+      })
+      .finally(() => {
+        if (publicSyncRef.current === promise) {
+          publicSyncRef.current = null
+        }
+      })
+  }, [tenantMode, user])
 
   useEffect(() => {
     const thisPeriod = currentBillingPeriod()
@@ -1953,7 +2092,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const recordPayment = useCallback(
-    (input: RecordPaymentInput): Payment => {
+    (input: RecordPaymentInput): Payment & { saved: Promise<void> } => {
       const amount = Math.round(input.amount * 100) / 100
       const reference = input.reference.trim()
 
@@ -2000,54 +2139,68 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       setPayments((current) => [...current, payment])
 
-      if (supabase && user) {
-        const client = supabase
-        const userId = user.id
-        const propertyId = findPropertyId(workspaces, unit.id)
-        const unitProperty = findProperty(workspaces, unit.id)
-        const unitPaidBefore = previousPayments
-          .filter(
-            (entry) =>
-              entry.unitId === unit.id &&
-              (!unitProperty || isPaymentInCycle(unitProperty, entry)),
-          )
-          .reduce((sum, entry) => sum + entry.amount, 0)
-
-        void (async () => {
-          const { error: paymentError } = await client.from('payments').insert({
-            id: payment.id,
-            user_id: userId,
-            unit_id: unit.id,
-            property_id: propertyId,
-            amount: payment.amount,
-            reference: payment.reference,
-            method: payment.method,
-            paid_at: payment.date,
-            recorded_by: payment.recordedBy,
-          })
-
-          if (paymentError) {
-            setPayments(previousPayments)
-            setSyncError(`Payment could not be saved: ${paymentError.message}`)
-            return
-          }
-
-          const { error: unitError } = await client
-            .from('units')
-            .update({
-              amount_paid: unitPaidBefore + payment.amount,
-              status: unit.status,
-            })
-            .eq('id', unit.id)
-
-          if (unitError) {
-            setPayments(previousPayments)
-            setSyncError(`Payment could not be applied to the unit: ${unitError.message}`)
-          }
-        })()
+      // Tenants pay without an owner account, so this must not depend on a
+      // session. The database trigger fills user_id from the unit's building.
+      if (!supabase) {
+        return { ...payment, saved: Promise.resolve() }
       }
 
-      return payment
+      const client = supabase
+      const userId = user?.id ?? null
+      const propertyId = findPropertyId(workspaces, unit.id)
+      const unitProperty = findProperty(workspaces, unit.id)
+      const unitPaidBefore = previousPayments
+        .filter(
+          (entry) =>
+            entry.unitId === unit.id &&
+            (!unitProperty || isPaymentInCycle(unitProperty, entry)),
+        )
+        .reduce((sum, entry) => sum + entry.amount, 0)
+
+      const saved = (async () => {
+        const { error: paymentError } = await client.from('payments').insert({
+          id: payment.id,
+          user_id: userId,
+          unit_id: unit.id,
+          property_id: propertyId,
+          amount: payment.amount,
+          reference: payment.reference,
+          method: payment.method,
+          paid_at: payment.date,
+          recorded_by: payment.recordedBy,
+        })
+
+        if (paymentError) {
+          setPayments(previousPayments)
+          setSyncError(`Payment could not be saved: ${paymentError.message}`)
+          throw new Error(paymentError.message)
+        }
+
+        // Only the owner can write to the unit row; skip the denormalized
+        // amount_paid for anonymous tenant payments.
+        if (!userId) {
+          return
+        }
+
+        const { error: unitError } = await client
+          .from('units')
+          .update({
+            amount_paid: unitPaidBefore + payment.amount,
+            status: unit.status,
+          })
+          .eq('id', unit.id)
+
+        if (unitError) {
+          setPayments(previousPayments)
+          setSyncError(`Payment could not be applied to the unit: ${unitError.message}`)
+          throw new Error(unitError.message)
+        }
+      })()
+
+      // Avoid unhandled rejections for callers that do not await `saved`.
+      saved.catch(() => undefined)
+
+      return { ...payment, saved }
     },
     [activeWorkspace.ownerName, payments, user, workspaces],
   )
