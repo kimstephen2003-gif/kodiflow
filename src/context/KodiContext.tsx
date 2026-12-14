@@ -452,6 +452,16 @@ function isMissingTableError(message: string): boolean {
   )
 }
 
+function isMissingColumnError(message: string, column: string): boolean {
+  const normalized = message.toLowerCase()
+  return (
+    normalized.includes(column.toLowerCase()) &&
+    (normalized.includes('does not exist') ||
+      normalized.includes('could not find') ||
+      normalized.includes('schema cache'))
+  )
+}
+
 const REPAIR_ACK_COLUMNS = ['acknowledged_by', 'acknowledged_at', 'staff_note']
 
 // Older databases may not have the acknowledgment columns yet; writes retry
@@ -981,8 +991,10 @@ interface MaintenanceTicketRow {
 
 interface CaretakerStaffRow {
   id: string
-  property_id: string
-  full_name: string
+  building_id?: string | null
+  property_id?: string | null
+  full_name?: string | null
+  name?: string | null
   phone: string | null
   is_active: boolean | null
   created_at: string | null
@@ -1262,8 +1274,8 @@ function normalizeAuditActionType(value: string | null): AuditActionType {
 function rowToCaretakerStaff(row: CaretakerStaffRow): CaretakerStaff {
   return {
     id: row.id,
-    buildingId: row.property_id,
-    fullName: row.full_name,
+    buildingId: row.building_id ?? row.property_id ?? '',
+    fullName: row.full_name ?? row.name ?? '',
     phone: row.phone ?? undefined,
     isActive: row.is_active ?? true,
     createdAt: row.created_at ?? new Date().toISOString(),
@@ -1331,6 +1343,7 @@ interface CloudSnapshot {
   expenses: Expense[]
   maintenanceTickets?: MaintenanceTicket[]
   caretakerStaff?: CaretakerStaff[]
+  caretakerError?: string
   auditLog?: AuditLogEntry[]
 }
 
@@ -1545,6 +1558,79 @@ async function fetchOwnerAccounts(
   return (data ?? []) as OwnerAccountRow[]
 }
 
+interface CaretakerStaffQueryResult {
+  rows: CaretakerStaffRow[]
+  loaded: boolean
+  error: string | null
+}
+
+// The live schema stores the caretaker's building under building_id; older
+// deployments created the same column as property_id. Query the current name
+// first and fall back so saved caretakers survive a refresh on either schema.
+async function fetchCaretakerStaffRows(
+  client: SupabaseClient,
+  buildingIds: string[],
+): Promise<CaretakerStaffQueryResult> {
+  if (buildingIds.length === 0) {
+    return { rows: [], loaded: true, error: null }
+  }
+
+  const primary = await client
+    .from('caretaker_staff')
+    .select('id, building_id, full_name, phone, is_active, created_at')
+    .in('building_id', buildingIds)
+    .order('created_at', { ascending: true })
+
+  if (!primary.error) {
+    return {
+      rows: (primary.data ?? []) as CaretakerStaffRow[],
+      loaded: true,
+      error: null,
+    }
+  }
+
+  if (!isMissingColumnError(primary.error.message, 'building_id')) {
+    return { rows: [], loaded: false, error: primary.error.message }
+  }
+
+  const fallback = await client
+    .from('caretaker_staff')
+    .select('id, property_id, full_name, phone, is_active, created_at')
+    .in('property_id', buildingIds)
+    .order('created_at', { ascending: true })
+
+  if (fallback.error) {
+    return { rows: [], loaded: false, error: fallback.error.message }
+  }
+
+  return {
+    rows: (fallback.data ?? []) as CaretakerStaffRow[],
+    loaded: true,
+    error: null,
+  }
+}
+
+async function deleteCaretakerStaffForBuildings(
+  client: SupabaseClient,
+  buildingIds: string[],
+): Promise<{ error: { message: string } | null }> {
+  const primary = await client
+    .from('caretaker_staff')
+    .delete()
+    .in('building_id', buildingIds)
+
+  if (!primary.error || !isMissingColumnError(primary.error.message, 'building_id')) {
+    return { error: primary.error }
+  }
+
+  const fallback = await client
+    .from('caretaker_staff')
+    .delete()
+    .in('property_id', buildingIds)
+
+  return { error: fallback.error }
+}
+
 async function fetchCloudSnapshot(
   client: SupabaseClient,
   userId: string,
@@ -1576,6 +1662,7 @@ async function fetchCloudSnapshot(
   let maintenanceLoaded = false
   let caretakerRows: CaretakerStaffRow[] = []
   let caretakerLoaded = false
+  let caretakerError: string | null = null
   let auditRows: AuditLogRow[] = []
   let auditLoaded = false
 
@@ -1585,7 +1672,6 @@ async function fetchCloudSnapshot(
       paymentsResult,
       expensesResult,
       maintenanceResult,
-      caretakerResult,
       auditResult,
     ] = await Promise.all([
       client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
@@ -1596,11 +1682,6 @@ async function fetchCloudSnapshot(
         .select('*')
         .in('property_id', propertyIds)
         .order('created_at', { ascending: false }),
-      client
-        .from('caretaker_staff')
-        .select('id, property_id, full_name, phone, is_active, created_at')
-        .in('property_id', propertyIds)
-        .order('created_at', { ascending: true }),
       client
         .from('activity_audit_logs')
         .select('*')
@@ -1632,9 +1713,16 @@ async function fetchCloudSnapshot(
       maintenanceLoaded = true
     }
 
-    if (!caretakerResult.error) {
-      caretakerRows = (caretakerResult.data ?? []) as CaretakerStaffRow[]
+    const caretakerResult = await fetchCaretakerStaffRows(client, propertyIds)
+
+    if (caretakerResult.loaded) {
+      caretakerRows = caretakerResult.rows
       caretakerLoaded = true
+    } else if (
+      caretakerResult.error &&
+      !isMissingTableError(caretakerResult.error)
+    ) {
+      caretakerError = caretakerResult.error
     }
 
     if (!auditResult.error) {
@@ -1651,6 +1739,7 @@ async function fetchCloudSnapshot(
       ? maintenanceRows.map(rowToMaintenanceTicket)
       : undefined,
     caretakerStaff: caretakerLoaded ? caretakerRows.map(rowToCaretakerStaff) : undefined,
+    caretakerError: caretakerError ?? undefined,
     auditLog: auditLoaded ? auditRows.map(rowToAuditLog) : undefined,
   }
 }
@@ -1815,6 +1904,34 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  // Re-read the caretaker directory straight from caretaker_staff so the
+  // in-memory team matches exactly what a refresh (F5) hydrates.
+  const refreshCaretakerStaff = useCallback(async (): Promise<void> => {
+    if (!supabase || !user) {
+      return
+    }
+
+    const buildingIds = workspaces.flatMap((workspace) =>
+      workspace.properties.map((property) => property.id),
+    )
+
+    if (buildingIds.length === 0) {
+      return
+    }
+
+    const result = await fetchCaretakerStaffRows(supabase, buildingIds)
+
+    if (!result.loaded) {
+      if (result.error && !isMissingTableError(result.error)) {
+        setSyncError(`Caretaker team could not be refreshed: ${result.error}`)
+      }
+
+      return
+    }
+
+    setCaretakerStaff(result.rows.map(rowToCaretakerStaff))
+  }, [user, workspaces])
+
   const emptyWorkspace = useMemo<Workspace>(
     () => ({
       id: '',
@@ -1929,12 +2046,32 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       return
     }
 
-    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const client = supabase
+    let active = true
+
+    const applySession = (nextSession: Session | null) => {
+      if (!active) {
+        return
+      }
+
       setSession(nextSession)
       setUser(nextSession?.user ?? null)
+    }
+
+    // Resolve the persisted session before any cloud reads run so a refresh
+    // (F5) never queries Supabase as an anonymous user.
+    void client.auth.getSession().then(({ data }) => {
+      applySession(data.session ?? null)
     })
 
-    return () => data.subscription.unsubscribe()
+    const { data } = client.auth.onAuthStateChange((_event, nextSession) => {
+      applySession(nextSession)
+    })
+
+    return () => {
+      active = false
+      data.subscription.unsubscribe()
+    }
   }, [])
 
   const resetToDemoData = useCallback(() => {
@@ -1980,7 +2117,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       return
     }
 
-    const userId = user.id
+    const userId = session?.user.id ?? user.id
     const pending = syncRef.current
     const promise =
       pending && pending.userId === userId ? pending.promise : fetchCloudSnapshot(supabase, userId)
@@ -2017,9 +2154,23 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           setAuditLog(snapshot.auditLog)
         }
 
+        if (snapshot.caretakerError) {
+          setSyncError(`Caretaker team could not be loaded: ${snapshot.caretakerError}`)
+        }
+
         setOpeningArrears({})
-        setActiveWorkspaceId(snapshot.workspaces[0].id)
-        setActivePropertyId(snapshot.workspaces[0].properties[0]?.id ?? '')
+        setActiveWorkspaceId((currentId) =>
+          snapshot.workspaces.some((workspace) => workspace.id === currentId)
+            ? currentId
+            : snapshot.workspaces[0].id,
+        )
+        setActivePropertyId((currentId) =>
+          snapshot.workspaces.some((workspace) =>
+            workspace.properties.some((property) => property.id === currentId),
+          )
+            ? currentId
+            : (snapshot.workspaces[0].properties[0]?.id ?? ''),
+        )
       })
       .catch((error: unknown) => {
         if (!active) {
@@ -2045,7 +2196,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false
     }
-  }, [user])
+  }, [session, user])
 
   // Caretaker field links have no owner session. Load only the public
   // directory (names, phones, active flag) for the active building: the PIN
@@ -2392,19 +2543,42 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
           // The server owns the caretaker row id: reconcile the optimistic
           // entry so later PIN resets target the saved staff record.
-          const savedRow = (Array.isArray(data) ? data[0] : data) as
+          const savedRow = ((Array.isArray(data) ? data[0] : data) ?? null) as
             | Record<string, unknown>
             | null
           const savedId =
             savedRow && typeof savedRow.id === 'string' ? savedRow.id : null
-
-          if (savedId && savedId !== staff.id) {
-            setCaretakerStaff((current) =>
-              current.map((entry) =>
-                entry.id === staff.id ? { ...entry, id: savedId } : entry,
-              ),
-            )
+          const savedStaff: CaretakerStaff = {
+            id: savedId ?? staff.id,
+            buildingId: staff.buildingId,
+            fullName:
+              savedRow && typeof savedRow.full_name === 'string'
+                ? savedRow.full_name
+                : staff.fullName,
+            phone:
+              savedRow && typeof savedRow.phone === 'string'
+                ? savedRow.phone
+                : staff.phone,
+            isActive:
+              savedRow && typeof savedRow.is_active === 'boolean'
+                ? savedRow.is_active
+                : true,
+            createdAt:
+              savedRow && typeof savedRow.created_at === 'string'
+                ? savedRow.created_at
+                : staff.createdAt,
           }
+
+          setCaretakerStaff((current) => [
+            ...current.filter(
+              (entry) => entry.id !== staff.id && entry.id !== savedStaff.id,
+            ),
+            savedStaff,
+          ])
+
+          // Hydrate from caretaker_staff so the team list before and after a
+          // refresh is identical.
+          await refreshCaretakerStaff()
         })()
       }
 
@@ -2416,7 +2590,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       return staff
     },
-    [activeProperty.id, logAudit, user],
+    [activeProperty.id, logAudit, refreshCaretakerStaff, user],
   )
 
   const setCaretakerStaffActive = useCallback(
@@ -4987,16 +5161,18 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         paymentsResult,
         expensesResult,
         maintenanceResult,
-        caretakerResult,
         auditResult,
       ] = await Promise.all([
         client.from('units').delete().in('property_id', propertyIds),
         client.from('payments').delete().in('property_id', propertyIds),
         client.from('expenses').delete().in('property_id', propertyIds),
         client.from('maintenance_tickets').delete().in('property_id', propertyIds),
-        client.from('caretaker_staff').delete().in('property_id', propertyIds),
         client.from('activity_audit_logs').delete().in('property_id', propertyIds),
       ])
+      const caretakerResult = await deleteCaretakerStaffForBuildings(
+        client,
+        propertyIds,
+      )
       const missingTableError = (error: { message: string } | null) =>
         error && !isMissingTableError(error.message) ? error : null
       const cleanupError =
