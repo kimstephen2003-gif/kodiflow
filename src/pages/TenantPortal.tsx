@@ -232,6 +232,7 @@ interface TenantMaintenanceRow {
   description: string
   photo_url: string | null
   status: string | null
+  repair_cost: number | null
   created_at: string | null
   resolved_at: string | null
   acknowledged_by?: string | null
@@ -246,6 +247,7 @@ function rowToTenantTicket(row: TenantMaintenanceRow): MaintenanceTicket {
   const status = maintenanceStatuses.includes(row.status as MaintenanceStatus)
     ? (row.status as MaintenanceStatus)
     : 'open'
+  const repairCost = Number(row.repair_cost)
 
   return {
     id: row.id,
@@ -257,6 +259,10 @@ function rowToTenantTicket(row: TenantMaintenanceRow): MaintenanceTicket {
     description: row.description,
     photoUrl: row.photo_url ?? undefined,
     status,
+    repairCost:
+      row.repair_cost === null || row.repair_cost === undefined || !Number.isFinite(repairCost)
+        ? undefined
+        : repairCost,
     createdAt: row.created_at ?? new Date().toISOString(),
     resolvedAt: row.resolved_at ?? undefined,
     acknowledgedBy: row.acknowledged_by ?? undefined,
@@ -372,8 +378,15 @@ function inputClass(hasError = false): string {
 /* ------------------------------------------------------------------ */
 
 export function TenantPortal() {
-  const { workspaces, tenantPortal, closeTenantPortal, getUnitBillingFor, openTenantPortal } =
-    useKodi()
+  const {
+    workspaces,
+    tenantPortal,
+    closeTenantPortal,
+    getUnitBillingFor,
+    openTenantPortal,
+    syncMaintenanceTickets,
+    syncError,
+  } = useKodi()
   const [phoneInput, setPhoneInput] = useState(tenantPortal?.phone ?? '')
   const [lookupPhone, setLookupPhone] = useState<string | null>(() =>
     normalizeKenyanPhone(tenantPortal?.phone),
@@ -387,17 +400,45 @@ export function TenantPortal() {
     format: ReceiptExportFormat
   } | null>(null)
   const [receiptExportError, setReceiptExportError] = useState('')
+  const [remoteTickets, setRemoteTickets] = useState<MaintenanceTicket[]>([])
+  const [ticketRefreshKey, setTicketRefreshKey] = useState(0)
 
   const matches = findUnitsByPhone(workspaces, lookupPhone)
   const effectiveUnitId =
     selectedUnitId ?? (matches.length === 1 ? matches[0].unit.id : null)
   const selectedMatch = findUnitMatch(workspaces, effectiveUnitId)
+  const resolvedUnitId = selectedMatch?.unit.id ?? null
   const requestedUnitMissing = Boolean(tenantPortal?.unitId) && !selectedMatch
   const billing = selectedMatch ? getUnitBillingFor(selectedMatch.unit.id) : undefined
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' })
   }, [])
+
+  // Load the unit's tickets straight from Supabase whenever the unit resolves
+  // (phone lookup, ?pay= link, or F5), then mirror them into KodiContext so
+  // the latest Submitted / Seen / Resolved status always survives a refresh.
+  useEffect(() => {
+    if (!resolvedUnitId) {
+      setRemoteTickets([])
+      return
+    }
+
+    let active = true
+
+    void fetchUnitTickets(resolvedUnitId).then((tickets) => {
+      if (!active || !tickets) {
+        return
+      }
+
+      setRemoteTickets(tickets)
+      syncMaintenanceTickets(tickets)
+    })
+
+    return () => {
+      active = false
+    }
+  }, [resolvedUnitId, ticketRefreshKey, syncMaintenanceTickets])
 
   function selectMatch(match: TenantUnitMatch) {
     setSelectedUnitId(match.unit.id)
@@ -482,6 +523,14 @@ export function TenantPortal() {
       </header>
 
       <main className="mx-auto w-full max-w-page flex-1 px-md py-xl lg:px-lg">
+        {syncError ? (
+          <p
+            role="alert"
+            className="mb-md rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption text-danger"
+          >
+            {syncError}
+          </p>
+        ) : null}
         {selectedMatch && billing ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-sm">
@@ -524,7 +573,12 @@ export function TenantPortal() {
                   billing={billing}
                   onDownloadReceipt={handleDownloadReceipt}
                 />
-                <MaintenanceCard key={`repairs-${selectedMatch.unit.id}`} match={selectedMatch} />
+                <MaintenanceCard
+                  key={`repairs-${selectedMatch.unit.id}`}
+                  match={selectedMatch}
+                  remoteTickets={remoteTickets}
+                  onRefresh={() => setTicketRefreshKey((key) => key + 1)}
+                />
               </div>
             </div>
 
@@ -1433,7 +1487,15 @@ function MpesaPayCard({
 /* Maintenance request                                                 */
 /* ------------------------------------------------------------------ */
 
-function MaintenanceCard({ match }: { match: TenantUnitMatch }) {
+function MaintenanceCard({
+  match,
+  remoteTickets,
+  onRefresh,
+}: {
+  match: TenantUnitMatch
+  remoteTickets: MaintenanceTicket[]
+  onRefresh: () => void
+}) {
   const { submitMaintenanceTicket, maintenanceTickets } = useKodi()
   const [category, setCategory] = useState<MaintenanceCategory>('plumbing')
   const [description, setDescription] = useState('')
@@ -1441,31 +1503,8 @@ function MaintenanceCard({ match }: { match: TenantUnitMatch }) {
   const [photoName, setPhotoName] = useState('')
   const [error, setError] = useState('')
   const [submittedId, setSubmittedId] = useState<string | null>(null)
-  const [remoteTickets, setRemoteTickets] = useState<MaintenanceTicket[]>([])
   const fileInputRef = useRef<HTMLInputElement>(null)
   const unitId = match.unit.id
-
-  useEffect(() => {
-    let active = true
-
-    void fetchUnitTickets(unitId).then((tickets) => {
-      if (active && tickets) {
-        setRemoteTickets(tickets)
-      }
-    })
-
-    return () => {
-      active = false
-    }
-  }, [unitId])
-
-  function refreshRemoteTickets() {
-    void fetchUnitTickets(unitId).then((tickets) => {
-      if (tickets) {
-        setRemoteTickets(tickets)
-      }
-    })
-  }
 
   const unitTickets = useMemo(() => {
     const merged = new Map<string, MaintenanceTicket>()
@@ -1540,8 +1579,8 @@ function MaintenanceCard({ match }: { match: TenantUnitMatch }) {
 
       // Pull the live history right away and once more after the cloud insert
       // settles, so the new ticket survives a page refresh.
-      refreshRemoteTickets()
-      window.setTimeout(refreshRemoteTickets, 1200)
+      onRefresh()
+      window.setTimeout(onRefresh, 1200)
     } catch (submitError) {
       setError(
         submitError instanceof Error

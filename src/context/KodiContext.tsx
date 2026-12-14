@@ -106,6 +106,7 @@ export interface KodiContextValue {
   payments: Payment[]
   expenses: Expense[]
   maintenanceTickets: MaintenanceTicket[]
+  syncMaintenanceTickets: (tickets: MaintenanceTicket[]) => void
   submitMaintenanceTicket: (input: SubmitMaintenanceTicketInput) => MaintenanceTicket
   updateMaintenanceTicket: (ticketId: string, input: UpdateMaintenanceTicketInput) => void
   tenantPortal: TenantPortalRequest | null
@@ -276,6 +277,7 @@ export type MeterPhotoMap = Record<string, MeterPhotoProof>
 const METER_PHOTOS_STORAGE_KEY = 'kodiflow.meter-photos.v1'
 const CARETAKER_PIN_STORAGE_KEY = 'kodiflow.caretaker-pin.v1'
 const CARETAKER_LOCK_STORAGE_KEY = 'kodiflow.caretaker-lock.v1'
+const MAINTENANCE_TICKETS_STORAGE_KEY = 'kodiflow.maintenance-tickets.v1'
 const DEFAULT_CARETAKER_PIN = '1234'
 
 function normalizePin(value: string): string | null {
@@ -469,6 +471,93 @@ function persistMeterPhotos(photos: MeterPhotoMap): void {
     window.localStorage.setItem(METER_PHOTOS_STORAGE_KEY, JSON.stringify(photos))
   } catch {
     // Photos stay in memory when storage is full or unavailable.
+  }
+}
+
+// Backup cache: tickets survive a refresh even when the maintenance table is
+// unreachable, and Supabase rows later overwrite them by id.
+function readStoredMaintenanceTickets(): MaintenanceTicket[] | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  try {
+    const raw = window.localStorage.getItem(MAINTENANCE_TICKETS_STORAGE_KEY)
+
+    if (!raw) {
+      return null
+    }
+
+    const parsed: unknown = JSON.parse(raw)
+
+    if (!Array.isArray(parsed)) {
+      return null
+    }
+
+    const tickets: MaintenanceTicket[] = []
+
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') {
+        continue
+      }
+
+      const ticket = entry as Record<string, unknown>
+
+      if (
+        typeof ticket.id !== 'string' ||
+        typeof ticket.buildingId !== 'string' ||
+        typeof ticket.description !== 'string' ||
+        typeof ticket.createdAt !== 'string'
+      ) {
+        continue
+      }
+
+      tickets.push({
+        id: ticket.id,
+        buildingId: ticket.buildingId,
+        unitId: typeof ticket.unitId === 'string' ? ticket.unitId : '',
+        unitCode: typeof ticket.unitCode === 'string' ? ticket.unitCode : '',
+        tenantName: typeof ticket.tenantName === 'string' ? ticket.tenantName : 'Tenant',
+        category: normalizeMaintenanceCategory(
+          typeof ticket.category === 'string' ? ticket.category : null,
+        ),
+        description: ticket.description,
+        photoUrl: typeof ticket.photoUrl === 'string' ? ticket.photoUrl : undefined,
+        status: normalizeMaintenanceStatus(
+          typeof ticket.status === 'string' ? ticket.status : null,
+        ),
+        repairCost:
+          typeof ticket.repairCost === 'number' && Number.isFinite(ticket.repairCost)
+            ? ticket.repairCost
+            : undefined,
+        createdAt: ticket.createdAt,
+        resolvedAt: typeof ticket.resolvedAt === 'string' ? ticket.resolvedAt : undefined,
+        acknowledgedBy:
+          typeof ticket.acknowledgedBy === 'string' ? ticket.acknowledgedBy : undefined,
+        acknowledgedAt:
+          typeof ticket.acknowledgedAt === 'string' ? ticket.acknowledgedAt : undefined,
+        staffNote: typeof ticket.staffNote === 'string' ? ticket.staffNote : undefined,
+      })
+    }
+
+    return tickets
+  } catch {
+    return null
+  }
+}
+
+function persistMaintenanceTickets(tickets: MaintenanceTicket[]): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    window.localStorage.setItem(
+      MAINTENANCE_TICKETS_STORAGE_KEY,
+      JSON.stringify(tickets),
+    )
+  } catch {
+    // Tickets stay in memory when storage is full or unavailable.
   }
 }
 
@@ -1625,7 +1714,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [payments, setPayments] = useState<Payment[]>(INITIAL_PAYMENTS)
   const [expenses, setExpenses] = useState<Expense[]>(INITIAL_EXPENSES)
   const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>(
-    INITIAL_MAINTENANCE_TICKETS,
+    () => readStoredMaintenanceTickets() ?? INITIAL_MAINTENANCE_TICKETS,
   )
   const [caretakerStaff, setCaretakerStaff] = useState<CaretakerStaff[]>([])
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([])
@@ -1773,6 +1862,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     persistMeterPhotos(meterPhotos)
   }, [meterPhotos])
+
+  useEffect(() => {
+    persistMaintenanceTickets(maintenanceTickets)
+  }, [maintenanceTickets])
 
   useEffect(() => {
     if (!supabase) {
@@ -3015,6 +3108,24 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     [expenses, user],
   )
 
+  const syncMaintenanceTickets = useCallback((tickets: MaintenanceTicket[]) => {
+    if (tickets.length === 0) {
+      return
+    }
+
+    setMaintenanceTickets((current) => {
+      const merged = new Map(current.map((ticket) => [ticket.id, ticket]))
+
+      for (const ticket of tickets) {
+        merged.set(ticket.id, ticket)
+      }
+
+      return [...merged.values()].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      )
+    })
+  }, [])
+
   const submitMaintenanceTicket = useCallback(
     (input: SubmitMaintenanceTicketInput): MaintenanceTicket => {
       const description = input.description.trim()
@@ -3058,7 +3169,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
             created_at: ticket.createdAt,
           })
 
-          if (error && !isMissingTableError(error.message)) {
+          if (error) {
             setSyncError(
               `Maintenance request could not be saved to the cloud: ${error.message}`,
             )
@@ -3117,9 +3228,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         current.map((ticket) => (ticket.id === ticketId ? patched : ticket)),
       )
 
-      if (supabase && user) {
+      if (supabase) {
         const client = supabase
-        const userId = user.id
+        const userId = user?.id ?? null
         const baseFields = {
           status: patched.status,
           repair_cost: patched.repairCost ?? null,
@@ -3131,30 +3242,35 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           staff_note: patched.staffNote ?? null,
         }
 
+        function upsertTicket(extra: Record<string, string | number | null>) {
+          return client.from('maintenance_tickets').upsert({
+            id: nextId,
+            user_id: userId,
+            property_id: patched.buildingId,
+            unit_id: patched.unitId || null,
+            unit_code: patched.unitCode,
+            tenant_name: patched.tenantName,
+            category: patched.category,
+            description: patched.description,
+            photo_url: patched.photoUrl ?? null,
+            created_at: patched.createdAt,
+            ...baseFields,
+            ...extra,
+          })
+        }
+
         function writeTicket(includeAck: boolean) {
           const extra = includeAck ? ackFields : {}
 
           if (needsFreshId) {
-            return client.from('maintenance_tickets').upsert({
-              id: nextId,
-              user_id: userId,
-              property_id: patched.buildingId,
-              unit_id: patched.unitId || null,
-              unit_code: patched.unitCode,
-              tenant_name: patched.tenantName,
-              category: patched.category,
-              description: patched.description,
-              photo_url: patched.photoUrl ?? null,
-              created_at: patched.createdAt,
-              ...baseFields,
-              ...extra,
-            })
+            return upsertTicket(extra)
           }
 
           return client
             .from('maintenance_tickets')
             .update({ ...baseFields, ...extra })
             .eq('id', ticketId)
+            .select('id')
         }
 
         void (async () => {
@@ -3162,6 +3278,14 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
           if (result.error && isMissingAckColumnError(result.error.message)) {
             result = await writeTicket(false)
+          }
+
+          // The row may not exist in the cloud yet (submitted offline or from a
+          // zero-login tenant session), so upsert instead of losing the update.
+          const updatedRows = (result.data ?? []) as { id: string }[]
+
+          if (!result.error && !needsFreshId && updatedRows.length === 0) {
+            result = await upsertTicket(ackFields)
           }
 
           if (result.error && !isMissingTableError(result.error.message)) {
@@ -4672,6 +4796,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     payments,
     expenses,
     maintenanceTickets,
+    syncMaintenanceTickets,
     submitMaintenanceTicket,
     updateMaintenanceTicket,
     tenantPortal,
