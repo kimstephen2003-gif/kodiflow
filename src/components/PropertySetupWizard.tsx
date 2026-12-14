@@ -611,9 +611,9 @@ export function PropertySetupWizard({ onClose }: PropertySetupWizardProps) {
               <span
                 className={`flex size-5 shrink-0 items-center justify-center rounded-full text-caption ${
                   isActive
-                    ? 'bg-accent text-primary-contrast'
+                    ? 'bg-accent text-accent-text dark:text-primary-contrast'
                     : isDone
-                      ? 'bg-success text-primary-contrast'
+                      ? 'bg-success text-primary-contrast dark:text-accent-text'
                       : 'bg-surface-subtle text-text-muted'
                 }`}
               >

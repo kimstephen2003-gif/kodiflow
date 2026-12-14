@@ -24,6 +24,7 @@ interface FieldErrors {
   ownerName?: string
   email?: string
   password?: string
+  confirmPassword?: string
 }
 
 function inputClass(hasError: boolean, rightPadding = 'pr-sm'): string {
@@ -48,13 +49,15 @@ export function AuthModal() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState('')
   const [info, setInfo] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [forgotBusy, setForgotBusy] = useState(false)
   const [lockout, setLockout] = useState<{
-    mode: 'signin' | 'signup'
+    mode: 'signin' | 'signup' | 'forgot'
     message: string
     seconds: number
   } | null>(null)
@@ -71,6 +74,8 @@ export function AuthModal() {
   })
   const [recoveryPassword, setRecoveryPassword] = useState('')
   const [recoveryConfirm, setRecoveryConfirm] = useState('')
+  const [showRecoveryPassword, setShowRecoveryPassword] = useState(false)
+  const [showRecoveryConfirm, setShowRecoveryConfirm] = useState(false)
   const [recoveryError, setRecoveryError] = useState('')
   const [recoveryBusy, setRecoveryBusy] = useState(false)
   const [recoveryDone, setRecoveryDone] = useState(false)
@@ -100,6 +105,8 @@ export function AuthModal() {
   }, [lockout])
 
   const isLockedOut = Boolean(lockout && lockout.seconds > 0 && lockout.mode === authMode)
+  const forgotLockout =
+    lockout && lockout.mode === 'forgot' && lockout.seconds > 0 ? lockout : null
 
   useEffect(() => {
     if (!isAuthModalOpen) {
@@ -162,9 +169,11 @@ export function AuthModal() {
     )
 
     if (!resetLimit.allowed) {
-      setFormError(
-        `Too many password reset attempts. Try again in ${resetLimit.retryAfterSeconds}s.`,
-      )
+      setLockout({
+        mode: 'forgot',
+        message: 'Too many password reset attempts.',
+        seconds: resetLimit.retryAfterSeconds,
+      })
       return
     }
 
@@ -204,7 +213,7 @@ export function AuthModal() {
     }
 
     if (recoveryPassword !== recoveryConfirm) {
-      setRecoveryError('The two password entries do not match.')
+      setRecoveryError('Passwords do not match')
       return
     }
 
@@ -256,6 +265,14 @@ export function AuthModal() {
       nextErrors.password = 'Password is required.'
     } else if (password.length < 6) {
       nextErrors.password = 'Password must be at least 6 characters.'
+    }
+
+    if (authMode === 'signup') {
+      if (!confirmPassword) {
+        nextErrors.confirmPassword = 'Confirm your password.'
+      } else if (password && password !== confirmPassword) {
+        nextErrors.confirmPassword = 'Passwords do not match'
+      }
     }
 
     setFieldErrors(nextErrors)
@@ -319,6 +336,7 @@ export function AuthModal() {
           )
           setAuthMode('signin')
           setPassword('')
+          setConfirmPassword('')
         }
       }
     } catch (error) {
@@ -401,6 +419,8 @@ export function AuthModal() {
                       setAuthMode(mode)
                       setFieldErrors({})
                       setFormError('')
+                      setConfirmPassword('')
+                      setShowConfirmPassword(false)
                     }}
                     className={`focus-ring relative rounded-full px-sm py-xs text-label ${
                       isActive
@@ -569,6 +589,65 @@ export function AuthModal() {
                 ) : null}
               </div>
 
+              {authMode === 'signup' ? (
+                <div>
+                  <label htmlFor="auth-confirm-password" className="text-label text-text">
+                    Confirm Password
+                  </label>
+                  <div className="relative">
+                    <LockKeyhole
+                      className="pointer-events-none absolute left-sm top-1/2 z-10 size-4 -translate-y-1/2 text-text-muted"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="auth-confirm-password"
+                      name="confirmPassword"
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      value={confirmPassword}
+                      onChange={(event) => {
+                        setConfirmPassword(event.target.value)
+                        setFieldErrors((current) => ({
+                          ...current,
+                          confirmPassword: undefined,
+                        }))
+                        setFormError('')
+                      }}
+                      placeholder="Re-enter your password"
+                      autoComplete="new-password"
+                      aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                      aria-describedby={
+                        fieldErrors.confirmPassword
+                          ? 'auth-confirm-password-error'
+                          : undefined
+                      }
+                      className={inputClass(Boolean(fieldErrors.confirmPassword), 'pr-2xl')}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((current) => !current)}
+                      aria-label={
+                        showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
+                      }
+                      className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                    >
+                      {showConfirmPassword ? (
+                        <EyeOff className="size-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="size-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  {fieldErrors.confirmPassword ? (
+                    <p
+                      id="auth-confirm-password-error"
+                      className="mt-xs text-caption text-danger"
+                    >
+                      {fieldErrors.confirmPassword}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
               {authMode === 'signin' ? (
                 <div className="flex justify-end">
                   <button
@@ -576,10 +655,14 @@ export function AuthModal() {
                     onClick={() => {
                       void handleForgotPassword()
                     }}
-                    disabled={forgotBusy}
+                    disabled={forgotBusy || Boolean(forgotLockout)}
                     className="focus-ring rounded-sm text-caption font-semibold text-accent hover:text-accent-hover disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
                   >
-                    {forgotBusy ? 'Sending reset link…' : 'Forgot password?'}
+                    {forgotBusy
+                      ? 'Sending reset link…'
+                      : forgotLockout
+                        ? `Try again in ${forgotLockout.seconds}s`
+                        : 'Forgot password?'}
                   </button>
                 </div>
               ) : null}
@@ -716,39 +799,81 @@ export function AuthModal() {
                     <label htmlFor="recovery-password" className="text-label text-text">
                       New Password
                     </label>
-                    <input
-                      id="recovery-password"
-                      type="password"
-                      value={recoveryPassword}
-                      onChange={(event) => {
-                        setRecoveryPassword(event.target.value)
-                        setRecoveryError('')
-                      }}
-                      autoComplete="new-password"
-                      maxLength={128}
-                      placeholder="At least 6 characters"
-                      autoFocus
-                      className={inputClass(false)}
-                    />
+                    <div className="relative">
+                      <LockKeyhole
+                        className="pointer-events-none absolute left-sm top-1/2 z-10 size-4 -translate-y-1/2 text-text-muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="recovery-password"
+                        type={showRecoveryPassword ? 'text' : 'password'}
+                        value={recoveryPassword}
+                        onChange={(event) => {
+                          setRecoveryPassword(event.target.value)
+                          setRecoveryError('')
+                        }}
+                        autoComplete="new-password"
+                        maxLength={128}
+                        placeholder="At least 6 characters"
+                        autoFocus
+                        className={inputClass(false, 'pr-2xl')}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRecoveryPassword((current) => !current)}
+                        aria-label={
+                          showRecoveryPassword ? 'Hide new password' : 'Show new password'
+                        }
+                        className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                      >
+                        {showRecoveryPassword ? (
+                          <EyeOff className="size-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="size-4" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   <div>
                     <label htmlFor="recovery-confirm" className="text-label text-text">
-                      Confirm Password
+                      Confirm New Password
                     </label>
-                    <input
-                      id="recovery-confirm"
-                      type="password"
-                      value={recoveryConfirm}
-                      onChange={(event) => {
-                        setRecoveryConfirm(event.target.value)
-                        setRecoveryError('')
-                      }}
-                      autoComplete="new-password"
-                      maxLength={128}
-                      placeholder="Repeat it exactly"
-                      className={inputClass(false)}
-                    />
+                    <div className="relative">
+                      <LockKeyhole
+                        className="pointer-events-none absolute left-sm top-1/2 z-10 size-4 -translate-y-1/2 text-text-muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="recovery-confirm"
+                        type={showRecoveryConfirm ? 'text' : 'password'}
+                        value={recoveryConfirm}
+                        onChange={(event) => {
+                          setRecoveryConfirm(event.target.value)
+                          setRecoveryError('')
+                        }}
+                        autoComplete="new-password"
+                        maxLength={128}
+                        placeholder="Repeat it exactly"
+                        className={inputClass(false, 'pr-2xl')}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRecoveryConfirm((current) => !current)}
+                        aria-label={
+                          showRecoveryConfirm
+                            ? 'Hide confirm new password'
+                            : 'Show confirm new password'
+                        }
+                        className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                      >
+                        {showRecoveryConfirm ? (
+                          <EyeOff className="size-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="size-4" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {recoveryError ? (
@@ -758,11 +883,18 @@ export function AuthModal() {
                     >
                       {recoveryError}
                     </p>
+                  ) : recoveryConfirm && recoveryPassword !== recoveryConfirm ? (
+                    <p className="text-caption text-danger">Passwords do not match</p>
                   ) : null}
 
                   <Button
                     type="submit"
-                    disabled={recoveryBusy}
+                    disabled={
+                      recoveryBusy ||
+                      !recoveryPassword ||
+                      !recoveryConfirm ||
+                      recoveryPassword !== recoveryConfirm
+                    }
                     className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
                   >
                     {recoveryBusy ? (

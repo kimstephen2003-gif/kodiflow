@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   color-scheme: light;
 
@@ -52,6 +54,49 @@
   --nav-height-condensed: 3.5rem;
   --shell-min-height: calc(100vh - 8rem);
   --opacity-disabled: 0.45;
+}
+
+/*  Dark mode - Deep Espresso surfaces, crisp warm text, Forest Green &
+    Amber-Gold accents. Applied via the `dark` class / `data-theme="dark"`
+    that the theme switcher toggles on <html>. */
+:root[data-theme='dark'],
+:root.dark {
+  color-scheme: dark;
+
+  --color-primary: #F5F1EB;
+  --color-primary-hover: #FFFFFF;
+  --color-primary-contrast: #181412;
+  --color-background: #181412;
+  --color-surface: #221D1A;
+  --color-surface-subtle: #2C2622;
+  --color-accent: #E0A458;
+  --color-accent-hover: #EDB76F;
+  --color-accent-soft: #3B2D1D;
+  --color-accent-text: #F2D7AE;
+  --color-text: #F5F1EB;
+  --color-text-muted: #B0A69A;
+  --color-secondary: #D3C9BC;
+  --color-border: #3A322C;
+  --color-success: #7FC99A;
+  --color-warning: #E0A458;
+  --color-danger: #E68A82;
+
+  /* 3D architectural model materials - warmer, darker night palette */
+  --color-model-stone: #3B3530;
+  --color-model-pavement: #2E2824;
+  --color-model-foliage: #4E6852;
+  --color-model-trunk: #241F1B;
+  --color-model-slab: #453E37;
+  --color-model-travertine: #51483F;
+  --color-model-charcoal: #E9E2D8;
+  --color-model-tank: #17130F;
+  --color-model-solar: #2C3A48;
+  --color-model-metal: #8B857C;
+  --color-model-glow: #F0B368;
+
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-elevated: 0 14px 32px -8px rgba(0, 0, 0, 0.6), 0 4px 12px -4px rgba(0, 0, 0, 0.45);
+  --shadow-focus: 0 0 0 3px rgba(224, 164, 88, 0.4);
 }
 
 @theme {
@@ -130,6 +175,7 @@
     line-height: 1.55;
     background-color: var(--color-background);
     color: var(--color-text);
+    transition: background-color 0.2s ease, color 0.2s ease;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -328,6 +374,29 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   background-color: color-mix(in srgb, var(--color-background) 88%, transparent);
+}
+
+/* Fixed light hex surfaces inside data cards must follow the theme. */
+:root[data-theme='dark'] .theme-card {
+  border-color: var(--color-border) !important;
+  background-color: var(--color-surface) !important;
+}
+
+/* In dark mode the brand ink flips to warm white, so solid brand fills
+   (buttons, tab pills, logo chips) switch to their contrasting text. */
+:root[data-theme='dark'] .bg-primary {
+  color: var(--color-primary-contrast);
+}
+
+:root[data-theme='dark'] .receipt-print-document {
+  color-scheme: light;
+}
+
+/* Printable documents stay on light paper even in dark mode. */
+:root[data-theme='dark'] .print-paper {
+  color-scheme: light;
+  color: #000000;
+  background-color: #ffffff;
 }
 
 .owner-statement-print {

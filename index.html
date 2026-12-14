@@ -20,14 +20,16 @@
     <title>KodiFlow — Apartment &amp; Hostel Management</title>
     <script>
       (function () {
+        var theme = 'light'
         try {
-          var stored = window.localStorage.getItem('kodiflow-theme')
+          var stored = window.localStorage.getItem('kodiflow_theme')
           var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-          document.documentElement.dataset.theme =
-            stored === 'dark' || stored === 'light' ? stored : prefersDark ? 'dark' : 'light'
+          theme = stored === 'dark' || stored === 'light' ? stored : prefersDark ? 'dark' : 'light'
         } catch {
-          document.documentElement.dataset.theme = 'light'
+          theme = 'light'
         }
+        document.documentElement.dataset.theme = theme
+        document.documentElement.classList.toggle('dark', theme === 'dark')
       })()
     </script>
   </head>

@@ -20,6 +20,7 @@ import {
   Download,
   Droplets,
   Eye,
+  EyeOff,
   HelpCircle,
   KeyRound,
   Loader2,
@@ -820,7 +821,9 @@ function TenantAuthCard({
   const [tab, setTab] = useState<TenantAuthTab>('signin')
   const [phone, setPhone] = useState(initialPhone)
   const [secret, setSecret] = useState('')
+  const [showSecret, setShowSecret] = useState(false)
   const [confirmSecret, setConfirmSecret] = useState('')
+  const [showConfirmSecret, setShowConfirmSecret] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [resetOpen, setResetOpen] = useState(false)
@@ -828,6 +831,9 @@ function TenantAuthCard({
   const [resetUnitCode, setResetUnitCode] = useState('')
   const [resetIdProof, setResetIdProof] = useState('')
   const [resetSecret, setResetSecret] = useState('')
+  const [showResetSecret, setShowResetSecret] = useState(false)
+  const [resetConfirmSecret, setResetConfirmSecret] = useState('')
+  const [showResetConfirmSecret, setShowResetConfirmSecret] = useState(false)
   const [resetError, setResetError] = useState('')
   const [resetBusy, setResetBusy] = useState(false)
   const tabs: { value: TenantAuthTab; label: string; icon: LucideIcon }[] = [
@@ -840,10 +846,15 @@ function TenantAuthCard({
     setTab(nextTab)
     setError('')
     setSecret('')
+    setShowSecret(false)
     setConfirmSecret('')
+    setShowConfirmSecret(false)
     setResetOpen(false)
     setResetError('')
     setResetSecret('')
+    setShowResetSecret(false)
+    setResetConfirmSecret('')
+    setShowResetConfirmSecret(false)
     setResetIdProof('')
     setResetUnitCode('')
   }
@@ -864,7 +875,7 @@ function TenantAuthCard({
     }
 
     if (tab === 'signup' && secret !== confirmSecret) {
-      setError('The PIN / password entries do not match.')
+      setError('PIN / passwords do not match')
       return
     }
 
@@ -899,6 +910,8 @@ function TenantAuthCard({
       clearRateLimit(rateKey)
       setSecret('')
       setConfirmSecret('')
+      setShowSecret(false)
+      setShowConfirmSecret(false)
       onSignedIn(sessionFromRpc(normalized, data), secret)
     } catch (authError) {
       setError(
@@ -940,6 +953,11 @@ function TenantAuthCard({
       return
     }
 
+    if (resetSecret !== resetConfirmSecret) {
+      setResetError('PIN / passwords do not match')
+      return
+    }
+
     if (!supabase) {
       setResetError('Cloud sign-in is not configured. Add Supabase environment variables.')
       return
@@ -972,6 +990,9 @@ function TenantAuthCard({
       clearRateLimit(rateKey)
       setResetOpen(false)
       setResetSecret('')
+      setShowResetSecret(false)
+      setResetConfirmSecret('')
+      setShowResetConfirmSecret(false)
       setResetIdProof('')
       setResetUnitCode('')
       onSignedIn(sessionFromRpc(normalized, data), nextSecret)
@@ -1110,21 +1131,82 @@ function TenantAuthCard({
 
               <div>
                 <label htmlFor="tenant-reset-secret" className="text-caption text-text-muted">
-                  New 4+ Character PIN or Password
+                  New PIN / Password
                 </label>
-                <input
-                  id="tenant-reset-secret"
-                  type="password"
-                  value={resetSecret}
-                  onChange={(event) => {
-                    setResetSecret(event.target.value)
-                    setResetError('')
-                  }}
-                  autoComplete="new-password"
-                  maxLength={128}
-                  placeholder="At least 4 characters"
-                  className={`${inputClass(Boolean(resetError))} mt-xs`}
-                />
+                <div className="relative">
+                  <input
+                    id="tenant-reset-secret"
+                    type={showResetSecret ? 'text' : 'password'}
+                    value={resetSecret}
+                    onChange={(event) => {
+                      setResetSecret(event.target.value)
+                      setResetError('')
+                    }}
+                    autoComplete="new-password"
+                    maxLength={128}
+                    placeholder="At least 4 characters"
+                    className={`${inputClass(Boolean(resetError))} mt-xs pr-2xl`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetSecret((current) => !current)}
+                    aria-label={showResetSecret ? 'Hide PIN / password' : 'Show PIN / password'}
+                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                  >
+                    {showResetSecret ? (
+                      <EyeOff className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="tenant-reset-secret-confirm"
+                  className="text-caption text-text-muted"
+                >
+                  Confirm New PIN / Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="tenant-reset-secret-confirm"
+                    type={showResetConfirmSecret ? 'text' : 'password'}
+                    value={resetConfirmSecret}
+                    onChange={(event) => {
+                      setResetConfirmSecret(event.target.value)
+                      setResetError('')
+                    }}
+                    autoComplete="new-password"
+                    maxLength={128}
+                    placeholder="Repeat it exactly"
+                    className={`${inputClass(
+                      Boolean(resetError) &&
+                        Boolean(resetConfirmSecret) &&
+                        resetSecret !== resetConfirmSecret,
+                    )} mt-xs pr-2xl`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetConfirmSecret((current) => !current)}
+                    aria-label={
+                      showResetConfirmSecret
+                        ? 'Hide confirm PIN / password'
+                        : 'Show confirm PIN / password'
+                    }
+                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                  >
+                    {showResetConfirmSecret ? (
+                      <EyeOff className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                {resetConfirmSecret && resetSecret !== resetConfirmSecret ? (
+                  <p className="mt-xs text-caption text-danger">PIN / passwords do not match</p>
+                ) : null}
               </div>
 
               <p className="rounded-sm border border-accent/40 bg-accent-soft px-sm py-xs text-caption font-normal text-accent-text">
@@ -1143,7 +1225,7 @@ function TenantAuthCard({
 
               <Button
                 type="submit"
-                disabled={resetBusy}
+                disabled={resetBusy || resetSecret !== resetConfirmSecret}
                 className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
               >
                 {resetBusy ? (
@@ -1159,6 +1241,10 @@ function TenantAuthCard({
                 onClick={() => {
                   setResetOpen(false)
                   setResetError('')
+                  setResetSecret('')
+                  setShowResetSecret(false)
+                  setResetConfirmSecret('')
+                  setShowResetConfirmSecret(false)
                 }}
                 className="focus-ring inline-flex w-full items-center justify-center gap-xs rounded-sm text-caption text-text-muted hover:text-text"
               >
@@ -1194,19 +1280,33 @@ function TenantAuthCard({
                 <label htmlFor="tenant-account-secret" className="text-caption text-text-muted">
                   {tab === 'signup' ? 'Create PIN / Password' : 'PIN / Password'}
                 </label>
-                <input
-                  id="tenant-account-secret"
-                  type="password"
-                  value={secret}
-                  onChange={(event) => {
-                    setSecret(event.target.value)
-                    setError('')
-                  }}
-                  autoComplete={tab === 'signup' ? 'new-password' : 'current-password'}
-                  maxLength={128}
-                  placeholder="At least 4 characters"
-                  className={`${inputClass(Boolean(error))} mt-xs`}
-                />
+                <div className="relative">
+                  <input
+                    id="tenant-account-secret"
+                    type={showSecret ? 'text' : 'password'}
+                    value={secret}
+                    onChange={(event) => {
+                      setSecret(event.target.value)
+                      setError('')
+                    }}
+                    autoComplete={tab === 'signup' ? 'new-password' : 'current-password'}
+                    maxLength={128}
+                    placeholder="At least 4 characters"
+                    className={`${inputClass(Boolean(error))} mt-xs pr-2xl`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSecret((current) => !current)}
+                    aria-label={showSecret ? 'Hide PIN / password' : 'Show PIN / password'}
+                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                  >
+                    {showSecret ? (
+                      <EyeOff className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               </div>
 
               {tab === 'signin' ? (
@@ -1230,19 +1330,44 @@ function TenantAuthCard({
                   <label htmlFor="tenant-account-confirm" className="text-caption text-text-muted">
                     Confirm PIN / Password
                   </label>
-                  <input
-                    id="tenant-account-confirm"
-                    type="password"
-                    value={confirmSecret}
-                    onChange={(event) => {
-                      setConfirmSecret(event.target.value)
-                      setError('')
-                    }}
-                    autoComplete="new-password"
-                    maxLength={128}
-                    placeholder="Repeat it exactly"
-                    className={`${inputClass(Boolean(error))} mt-xs`}
-                  />
+                  <div className="relative">
+                    <input
+                      id="tenant-account-confirm"
+                      type={showConfirmSecret ? 'text' : 'password'}
+                      value={confirmSecret}
+                      onChange={(event) => {
+                        setConfirmSecret(event.target.value)
+                        setError('')
+                      }}
+                      autoComplete="new-password"
+                      maxLength={128}
+                      placeholder="Repeat it exactly"
+                      className={`${inputClass(
+                        Boolean(error) && Boolean(confirmSecret) && secret !== confirmSecret,
+                      )} mt-xs pr-2xl`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmSecret((current) => !current)}
+                      aria-label={
+                        showConfirmSecret
+                          ? 'Hide confirm PIN / password'
+                          : 'Show confirm PIN / password'
+                      }
+                      className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                    >
+                      {showConfirmSecret ? (
+                        <EyeOff className="size-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="size-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  {confirmSecret && secret !== confirmSecret ? (
+                    <p className="mt-xs text-caption text-danger">
+                      PIN / passwords do not match
+                    </p>
+                  ) : null}
                 </div>
               ) : null}
 
@@ -1257,7 +1382,7 @@ function TenantAuthCard({
 
               <Button
                 type="submit"
-                disabled={busy}
+                disabled={busy || (tab === 'signup' && secret !== confirmSecret)}
                 className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
               >
                 {busy ? (
@@ -2687,7 +2812,6 @@ function RepairStatusBadge({ status }: { status: MaintenanceStatus }) {
         style={{
           borderColor: 'rgba(15, 118, 110, 0.4)',
           backgroundColor: 'rgba(15, 118, 110, 0.08)',
-          color: '#0F766E',
         }}
       >
         <Eye className="size-3" aria-hidden="true" />
@@ -2720,7 +2844,7 @@ function RepairStatusTracker({ status }: { status: MaintenanceStatus }) {
           : isCurrent
             ? step.status === 'open'
               ? 'border-warning bg-warning/15 text-warning'
-              : 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E]'
+              : 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E] dark:border-[#5ECFC4] dark:text-[#7FE0D6]'
             : 'border-border bg-surface text-text-muted'
 
         return (
@@ -2801,8 +2925,7 @@ function TenantRepairTicket({ ticket }: { ticket: MaintenanceTicket }) {
           }}
         >
           <p
-            className="flex items-center gap-xs text-caption"
-            style={{ color: '#0F766E' }}
+            className="flex items-center gap-xs text-caption text-[#0F766E] dark:text-[#7FE0D6]"
           >
             <Eye className="size-3.5" aria-hidden="true" />
             Seen by{' '}

@@ -677,7 +677,7 @@ function ArrearsBreakdownCard({
     kplcBulkLogged > 0
       ? Math.min(100, Math.round((metrics.tenantElecBilled / kplcBulkLogged) * 100))
       : 0
-  const inkStyle: CSSProperties = { color: 'var(--color-ink, #1C1917)' }
+  const inkStyle: CSSProperties = { color: 'var(--color-text)' }
   const surplusBadgeStyle: CSSProperties = {
     borderColor: '#2E6F40',
     backgroundColor: '#E8F3EC',
@@ -691,7 +691,7 @@ function ArrearsBreakdownCard({
   const neutralBadgeStyle: CSSProperties = {
     borderColor: '#E7E2DA',
     backgroundColor: '#EFECE6',
-    color: 'var(--color-ink, #1C1917)',
+    color: 'var(--color-text)',
   }
 
   function varianceBadge(
@@ -792,7 +792,7 @@ function ArrearsBreakdownCard({
 
           <div className="mt-md space-y-md">
             <div
-              className="rounded-md border p-sm"
+              className="theme-card rounded-md border p-sm"
               style={{ borderColor: '#E7E2DA', backgroundColor: '#FFFFFF' }}
             >
               <div className="flex flex-wrap items-center justify-between gap-sm">
@@ -843,7 +843,7 @@ function ArrearsBreakdownCard({
             </div>
 
             <div
-              className="rounded-md border p-sm"
+              className="theme-card rounded-md border p-sm"
               style={{ borderColor: '#E7E2DA', backgroundColor: '#FFFFFF' }}
             >
               <div className="flex flex-wrap items-center justify-between gap-sm">
@@ -1416,10 +1416,12 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
   const [fullName, setFullName] = useState('')
   const [phone, setPhone] = useState('')
   const [pin, setPin] = useState('')
+  const [confirmPin, setConfirmPin] = useState('')
   const [error, setError] = useState('')
   const [linkCopied, setLinkCopied] = useState(false)
   const [pinResetStaffId, setPinResetStaffId] = useState<string | null>(null)
   const [pinResetValue, setPinResetValue] = useState('')
+  const [pinResetConfirm, setPinResetConfirm] = useState('')
   const [pinResetBusy, setPinResetBusy] = useState(false)
   const [pinResetError, setPinResetError] = useState('')
   const [pinResetMessage, setPinResetMessage] = useState('')
@@ -1430,6 +1432,11 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
   function handleAdd() {
     setError('')
 
+    if (pin !== confirmPin) {
+      setError('The two PIN entries do not match.')
+      return
+    }
+
     try {
       addCaretakerStaff({
         fullName,
@@ -1439,6 +1446,7 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
       setFullName('')
       setPhone('')
       setPin('')
+      setConfirmPin('')
     } catch (addError) {
       setError(addError instanceof Error ? addError.message : 'Could not add the caretaker.')
     }
@@ -1453,6 +1461,11 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
       return
     }
 
+    if (pinResetValue !== pinResetConfirm) {
+      setPinResetError('The two PIN entries do not match.')
+      return
+    }
+
     setPinResetBusy(true)
 
     try {
@@ -1462,6 +1475,7 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
       )
       setPinResetStaffId(null)
       setPinResetValue('')
+      setPinResetConfirm('')
     } catch (resetError) {
       setPinResetError(
         resetError instanceof Error ? resetError.message : 'Could not reset the caretaker PIN.',
@@ -1541,6 +1555,7 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
                             pinResetStaffId === entry.id ? null : entry.id,
                           )
                           setPinResetValue('')
+                          setPinResetConfirm('')
                           setPinResetError('')
                           setPinResetMessage('')
                         }}
@@ -1570,7 +1585,7 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
                         htmlFor={`caretaker-reset-pin-${entry.id}`}
                         className="text-caption text-accent-text"
                       >
-                        New 4-digit PIN for {entry.fullName}
+                        4-Digit PIN for {entry.fullName}
                       </label>
                       <div className="mt-xs flex flex-wrap items-center gap-xs">
                         <input
@@ -1587,11 +1602,36 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
                           autoFocus
                           className="focus-ring w-28 rounded-sm border border-border bg-surface px-sm py-xs text-center font-mono tracking-[0.4em] text-text"
                         />
+                      </div>
+                      <label
+                        htmlFor={`caretaker-reset-pin-confirm-${entry.id}`}
+                        className="mt-xs block text-caption text-accent-text"
+                      >
+                        Confirm 4-Digit PIN
+                      </label>
+                      <div className="mt-xs flex flex-wrap items-center gap-xs">
+                        <input
+                          id={`caretaker-reset-pin-confirm-${entry.id}`}
+                          value={pinResetConfirm}
+                          onChange={(event) => {
+                            setPinResetConfirm(event.target.value.replace(/\D/g, '').slice(0, 4))
+                            setPinResetError('')
+                          }}
+                          inputMode="numeric"
+                          autoComplete="off"
+                          maxLength={4}
+                          placeholder="••••"
+                          className="focus-ring w-28 rounded-sm border border-border bg-surface px-sm py-xs text-center font-mono tracking-[0.4em] text-text"
+                        />
                         <Button
                           onClick={() => {
                             void handleResetPin(entry)
                           }}
-                          disabled={pinResetBusy || pinResetValue.length !== 4}
+                          disabled={
+                            pinResetBusy ||
+                            pinResetValue.length !== 4 ||
+                            pinResetConfirm.length !== 4
+                          }
                           className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
                         >
                           {pinResetBusy ? 'Saving…' : 'Save PIN'}
@@ -1601,6 +1641,7 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
                           onClick={() => {
                             setPinResetStaffId(null)
                             setPinResetValue('')
+                            setPinResetConfirm('')
                             setPinResetError('')
                           }}
                           className="focus-ring rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:text-text"
@@ -1608,6 +1649,13 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
                           Cancel
                         </button>
                       </div>
+                      {pinResetValue &&
+                      pinResetConfirm &&
+                      pinResetValue !== pinResetConfirm ? (
+                        <p className="mt-xs text-caption text-danger">
+                          The two PIN entries do not match.
+                        </p>
+                      ) : null}
                       {pinResetError ? (
                         <p className="mt-xs text-caption text-danger">{pinResetError}</p>
                       ) : null}
@@ -1656,31 +1704,57 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
               />
             </div>
           </div>
-          <div className="mt-md max-w-[12rem]">
-            <label htmlFor="caretaker-staff-pin" className="text-caption text-text-muted">
-              4-digit field PIN
-            </label>
-            <input
-              id="caretaker-staff-pin"
-              value={pin}
-              onChange={(event) => {
-                setPin(event.target.value.replace(/\D/g, '').slice(0, 4))
-                setError('')
-              }}
-              inputMode="numeric"
-              autoComplete="off"
-              maxLength={4}
-              placeholder="••••"
-              className={`${modalInputClass()} text-center font-mono text-kpi tracking-[0.5em]`}
-            />
+          <div className="mt-md grid max-w-[26rem] gap-md sm:grid-cols-2">
+            <div>
+              <label htmlFor="caretaker-staff-pin" className="text-caption text-text-muted">
+                4-Digit PIN
+              </label>
+              <input
+                id="caretaker-staff-pin"
+                value={pin}
+                onChange={(event) => {
+                  setPin(event.target.value.replace(/\D/g, '').slice(0, 4))
+                  setError('')
+                }}
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={4}
+                placeholder="••••"
+                className={`${modalInputClass()} text-center font-mono text-kpi tracking-[0.5em]`}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="caretaker-staff-pin-confirm"
+                className="text-caption text-text-muted"
+              >
+                Confirm 4-Digit PIN
+              </label>
+              <input
+                id="caretaker-staff-pin-confirm"
+                value={confirmPin}
+                onChange={(event) => {
+                  setConfirmPin(event.target.value.replace(/\D/g, '').slice(0, 4))
+                  setError('')
+                }}
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={4}
+                placeholder="••••"
+                className={`${modalInputClass()} text-center font-mono text-kpi tracking-[0.5em]`}
+              />
+            </div>
           </div>
+          {pin && confirmPin && pin !== confirmPin ? (
+            <p className="mt-sm text-caption text-danger">The two PIN entries do not match.</p>
+          ) : null}
 
           {error ? <p className="mt-sm text-caption text-danger">{error}</p> : null}
 
           <div className="mt-md flex justify-end">
             <Button
               onClick={handleAdd}
-              disabled={!fullName.trim() || pin.length !== 4}
+              disabled={!fullName.trim() || pin.length !== 4 || confirmPin.length !== 4}
               className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
             >
               <Plus className="size-4" aria-hidden="true" />
@@ -2408,7 +2482,7 @@ function OwnerStatementPrintDocument({ onDone }: { onDone: () => void }) {
   )
 
   return createPortal(
-    <article className="owner-statement-print bg-white text-black">
+        <article className="owner-statement-print print-paper bg-white text-black">
       <header className="flex items-start justify-between gap-lg border-b-2 border-black pb-md">
         <div>
           <p className="text-caption uppercase tracking-wide">
@@ -3381,7 +3455,7 @@ export function LandlordDashboard() {
             >
               <Wrench className="size-3" aria-hidden="true" />
               Open Repairs
-              <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-warning px-xs text-caption text-primary-contrast">
+              <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-warning px-xs text-caption text-accent-text dark:text-primary-contrast">
                 {activeRepairCount}
               </span>
             </button>

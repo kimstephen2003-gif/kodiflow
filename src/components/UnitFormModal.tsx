@@ -858,7 +858,7 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
               </Button>
               <Button
                 onClick={handleSettle}
-                className="border border-warning bg-warning text-primary-contrast hover:bg-warning/90"
+                className="border border-warning bg-warning text-accent-text hover:bg-warning/90 dark:text-primary-contrast"
               >
                 <LogOut className="size-4" aria-hidden="true" />
                 Confirm Vacate &amp; Settle
@@ -980,7 +980,7 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
             </section>
 
             {createPortal(
-              <article className="owner-statement-print bg-white text-black">
+              <article className="owner-statement-print print-paper bg-white text-black">
                 <header className="flex items-start justify-between gap-lg border-b-2 border-black pb-md">
                   <div>
                     <p className="text-caption uppercase tracking-wide">

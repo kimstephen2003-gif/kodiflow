@@ -6,7 +6,7 @@ export function Footer() {
       <div className="mx-auto max-w-page px-md pb-lg pt-xl lg:px-lg">
         <div className="flex flex-col items-center justify-between gap-sm text-caption sm:flex-row">
           <p className="flex flex-wrap items-center justify-center gap-xs text-primary-contrast/80">
-            <span className="flex size-8 items-center justify-center rounded-sm bg-accent text-accent-text">
+            <span className="flex size-8 items-center justify-center rounded-sm bg-accent text-primary-contrast">
               <Building className="size-4" aria-hidden="true" />
             </span>
             <span className="text-label">Multi-Owner Property & Utility OS</span>
