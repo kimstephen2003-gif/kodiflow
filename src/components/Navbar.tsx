@@ -196,7 +196,7 @@ export function Navbar() {
               <span className="hidden min-w-0 truncate text-label lg:block">
                 {activeWorkspace.name}
               </span>
-              <ChevronDown className="size-4 shrink-0 text-text-muted" aria-hidden="true" />
+              <ChevronDown className="hidden size-4 shrink-0 text-text-muted md:block" aria-hidden="true" />
             </button>
 
             <AnimatePresence>
@@ -255,7 +255,7 @@ export function Navbar() {
           </div>
 
           <div
-            className={`shrink-0 whitespace-nowrap ${caretakerLocked ? 'hidden' : ''}`}
+            className={`shrink-0 whitespace-nowrap ${caretakerLocked ? 'hidden' : 'hidden md:block'}`}
             title={
               roleDisabled
                 ? 'Switch to Live Workspace to preview roles'
@@ -274,7 +274,7 @@ export function Navbar() {
           </div>
 
           {activePage === 'showcase' && !caretakerLocked ? (
-            <Pulse className="hidden shrink-0 md:inline-flex">
+            <Pulse className="max-md:hidden shrink-0 md:inline-flex">
               <MagneticButton>
                 <Button
                   variant="accent"
