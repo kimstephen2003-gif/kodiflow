@@ -12,7 +12,14 @@ import { ModalShell } from './ModalShell'
 import { StatusBadge, type BadgeTone } from './StatusBadge'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
-import type { Expense, Payment, PropertyBilling, UnitBilling } from '../types/kodi'
+import type {
+  Expense,
+  Payment,
+  Property,
+  PropertyBilling,
+  UnitBilling,
+  Workspace,
+} from '../types/kodi'
 
 export const MRI_RATE = 0.075
 export const HOUSING_LEVY_RATE = 0.015
@@ -56,39 +63,202 @@ const periodFormatter = new Intl.DateTimeFormat('en-KE', {
   year: 'numeric',
 })
 
+const monthShortFormatter = new Intl.DateTimeFormat('en-KE', { month: 'short' })
+
+const MONTH_NAME_INDEX: Record<string, number> = {
+  jan: 0,
+  january: 0,
+  feb: 1,
+  february: 1,
+  mar: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  may: 4,
+  jun: 5,
+  june: 5,
+  jul: 6,
+  july: 6,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  dec: 11,
+  december: 11,
+}
+
+interface PeriodParts {
+  year: number
+  monthIndex: number
+}
+
+// Accepts machine keys (2026-09) and human labels (Sep 2026 / Sept 2026 /
+// September 2026) so imported statements and billing periods match reliably.
+function parsePeriodParts(value: string | null | undefined): PeriodParts | null {
+  if (!value) {
+    return null
+  }
+
+  const trimmed = value.trim()
+
+  if (!trimmed) {
+    return null
+  }
+
+  const numeric = /^(\d{4})-(\d{1,2})$/.exec(trimmed)
+
+  if (numeric) {
+    const year = Number(numeric[1])
+    const monthIndex = Number(numeric[2]) - 1
+    return monthIndex >= 0 && monthIndex <= 11 ? { year, monthIndex } : null
+  }
+
+  const named = /^([A-Za-z]+)\.?\s+(\d{4})$/.exec(trimmed)
+
+  if (named) {
+    const monthIndex = MONTH_NAME_INDEX[named[1].toLowerCase()]
+
+    if (monthIndex !== undefined) {
+      return { year: Number(named[2]), monthIndex }
+    }
+  }
+
+  return null
+}
+
+// Dates may arrive as ISO timestamps, plain dates, or month labels.
+function parseFlexibleDate(value: string | null | undefined): Date | null {
+  if (!value) {
+    return null
+  }
+
+  const parts = parsePeriodParts(value)
+
+  if (parts) {
+    return new Date(parts.year, parts.monthIndex, 1)
+  }
+
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+function fallbackPeriodParts(): PeriodParts {
+  const today = new Date()
+  return { year: today.getFullYear(), monthIndex: today.getMonth() }
+}
+
 function periodKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 }
 
 function periodLabel(period: string): string {
-  const [year, month] = period.split('-').map(Number)
-  return periodFormatter.format(new Date(year, month - 1, 1))
+  const parts = parsePeriodParts(period) ?? fallbackPeriodParts()
+  return periodFormatter.format(new Date(parts.year, parts.monthIndex, 1))
 }
 
-function monthRange(period: string): { start: Date; end: Date; year: number; month: number } {
-  const [year, month] = period.split('-').map(Number)
+function monthRange(period: string): {
+  start: Date
+  end: Date
+  year: number
+  monthIndex: number
+} {
+  const parts = parsePeriodParts(period) ?? fallbackPeriodParts()
   return {
-    start: new Date(year, month - 1, 1),
-    end: new Date(year, month, 1),
-    year,
-    month,
+    start: new Date(parts.year, parts.monthIndex, 1),
+    end: new Date(parts.year, parts.monthIndex + 1, 1),
+    year: parts.year,
+    monthIndex: parts.monthIndex,
   }
 }
 
-function ytdRange(period: string): { start: Date; end: Date } {
+function ytdRange(period: string): { start: Date; end: Date; year: number } {
   const { end, year } = monthRange(period)
-  return { start: new Date(year, 0, 1), end }
+  return { start: new Date(year, 0, 1), end, year }
 }
 
-function monthOptions(now: Date): { value: string; label: string }[] {
-  const options: { value: string; label: string }[] = []
+interface MonthOptionGroup {
+  year: number
+  options: { value: string; label: string }[]
+}
 
-  for (let offset = 0; offset < 12; offset += 1) {
-    const date = new Date(now.getFullYear(), now.getMonth() - offset, 1)
-    options.push({ value: periodKey(date), label: periodFormatter.format(date) })
+// The select spans 24 months back (or the earliest recorded data, whichever
+// is earlier) through 12 months ahead, grouped by year and newest first.
+function monthOptionGroups(
+  now: Date,
+  earliestRecorded: Date | null,
+): MonthOptionGroup[] {
+  const baseline = new Date(now.getFullYear(), now.getMonth() - 24, 1)
+  const start =
+    earliestRecorded && earliestRecorded.getTime() < baseline.getTime()
+      ? new Date(earliestRecorded.getFullYear(), 0, 1)
+      : baseline
+  const cursor = new Date(now.getFullYear(), now.getMonth() + 12, 1)
+  const groups: MonthOptionGroup[] = []
+
+  while (cursor.getTime() >= start.getTime()) {
+    const year = cursor.getFullYear()
+    let group = groups[groups.length - 1]
+
+    if (!group || group.year !== year) {
+      group = { year, options: [] }
+      groups.push(group)
+    }
+
+    group.options.push({
+      value: periodKey(cursor),
+      label: periodFormatter.format(cursor),
+    })
+    cursor.setMonth(cursor.getMonth() - 1)
   }
 
-  return options
+  return groups
+}
+
+function earliestRecordDate(
+  payments: Payment[],
+  expenses: Expense[],
+  workspace: Workspace,
+): Date | null {
+  const unitIds = new Set(
+    workspace.properties.flatMap((property) => property.units.map((unit) => unit.id)),
+  )
+  const propertyIds = new Set(workspace.properties.map((property) => property.id))
+  const candidates: Date[] = []
+  const collect = (value: string | null | undefined) => {
+    const date = parseFlexibleDate(value)
+
+    if (date) {
+      candidates.push(date)
+    }
+  }
+
+  for (const payment of payments) {
+    if (unitIds.has(payment.unitId)) {
+      collect(payment.date)
+    }
+  }
+
+  for (const expense of expenses) {
+    if (propertyIds.has(expense.propertyId)) {
+      collect(expense.date)
+    }
+  }
+
+  for (const property of workspace.properties) {
+    // Older buildings may not have createdAt persisted; they simply omit it.
+    collect((property as Property & { createdAt?: string }).createdAt)
+  }
+
+  collect(workspace.createdAt)
+
+  return candidates.length > 0
+    ? candidates.reduce((earliest, date) => (date < earliest ? date : earliest))
+    : null
 }
 
 function daysBetween(target: Date, now: Date): number {
@@ -122,9 +292,9 @@ function statutoryDeadlines(
   period: string,
   now: Date,
 ): { mri: { due: Date; daysLeft: number }; levy: { due: Date; daysLeft: number } } {
-  const { year, month } = monthRange(period)
-  const mriDue = new Date(year, month, 20)
-  const levyDue = new Date(year, month, 9)
+  const { year, monthIndex } = monthRange(period)
+  const mriDue = new Date(year, monthIndex + 1, 20)
+  const levyDue = new Date(year, monthIndex + 1, 9)
 
   return {
     mri: { due: mriDue, daysLeft: daysBetween(mriDue, now) },
@@ -170,6 +340,21 @@ function rentShare(billing: UnitBilling): number {
   return Math.min(1, Math.max(0, (billing.totalBilled - passThrough) / billing.totalBilled))
 }
 
+interface PaymentWithBillingPeriod extends Payment {
+  billingPeriod?: string
+}
+
+function monthKeyOf(value: string | null | undefined): PeriodParts | null {
+  const parts = parsePeriodParts(value)
+
+  if (parts) {
+    return parts
+  }
+
+  const date = parseFlexibleDate(value)
+  return date ? { year: date.getFullYear(), monthIndex: date.getMonth() } : null
+}
+
 function aggregateForRange(
   billings: PropertyBilling[],
   payments: Payment[],
@@ -192,9 +377,19 @@ function aggregateForRange(
   let collectedRevenue = 0
 
   for (const payment of payments) {
-    const paidAt = new Date(payment.date)
+    // A payment may carry its own billing period label ("Sep 2026" or
+    // "Sept 2026"); otherwise the payment date decides the month.
+    const month =
+      monthKeyOf((payment as PaymentWithBillingPeriod).billingPeriod) ??
+      monthKeyOf(payment.date)
 
-    if (Number.isNaN(paidAt.getTime()) || paidAt < start || paidAt >= end) {
+    if (!month) {
+      continue
+    }
+
+    const paymentMonthStart = new Date(month.year, month.monthIndex, 1)
+
+    if (paymentMonthStart < start || paymentMonthStart >= end) {
       continue
     }
 
@@ -210,8 +405,14 @@ function aggregateForRange(
   const buildingExpenses = expenses
     .filter((expense) => propertyIds.has(expense.propertyId))
     .filter((expense) => {
-      const spentAt = new Date(expense.date)
-      return !Number.isNaN(spentAt.getTime()) && spentAt >= start && spentAt < end
+      const month = monthKeyOf(expense.date)
+
+      if (!month) {
+        return false
+      }
+
+      const expenseMonthStart = new Date(month.year, month.monthIndex, 1)
+      return expenseMonthStart >= start && expenseMonthStart < end
     })
     .reduce((sum, expense) => sum + expense.amount, 0)
 
@@ -424,7 +625,14 @@ export function KraTaxReportModal({ onClose }: { onClose: () => void }) {
   const [pdfError, setPdfError] = useState('')
   const summaryRef = useRef<HTMLDivElement>(null)
   const now = useMemo(() => new Date(), [])
-  const periodOptions = useMemo(() => monthOptions(now), [now])
+  const earliestRecorded = useMemo(
+    () => earliestRecordDate(payments, expenses, activeWorkspace),
+    [payments, expenses, activeWorkspace],
+  )
+  const periodGroups = useMemo(
+    () => monthOptionGroups(now, earliestRecorded),
+    [now, earliestRecorded],
+  )
   const deadlines = useMemo(() => statutoryDeadlines(period, now), [period, now])
 
   const billings = useMemo(
@@ -464,7 +672,10 @@ export function KraTaxReportModal({ onClose }: { onClose: () => void }) {
     scope === 'building'
       ? activeProperty.name
       : `All Buildings · ${activeWorkspace.portfolioName}`
-  const ytdLabel = `Jan – ${periodLabel(period)}`
+  const selectedPeriod = monthRange(period)
+  const ytdLabel = `Jan – ${monthShortFormatter.format(selectedPeriod.start)} ${
+    selectedPeriod.year
+  }`
 
   function handleExportCsv() {
     const rows: string[][] = [
@@ -592,10 +803,14 @@ export function KraTaxReportModal({ onClose }: { onClose: () => void }) {
               onChange={(event) => setPeriod(event.target.value)}
               className="focus-ring rounded-sm border border-border bg-surface px-sm py-xs text-caption text-text"
             >
-              {periodOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
+              {periodGroups.map((group) => (
+                <optgroup key={group.year} label={String(group.year)}>
+                  {group.options.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </label>
@@ -663,7 +878,7 @@ export function KraTaxReportModal({ onClose }: { onClose: () => void }) {
           />
           <TaxSummaryCard
             title={`Year to date · ${ytdLabel}`}
-            subtitle="Cash basis · rent collected this year"
+            subtitle={`Cash basis · rent collected in ${selectedPeriod.year}`}
             aggregate={ytdAggregate}
             includeLevy={includeLevy}
           />
