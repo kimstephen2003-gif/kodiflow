@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { motion } from 'motion/react'
-import { Printer, X } from 'lucide-react'
+import { Check, Copy, Printer, Share2, X } from 'lucide-react'
 import { Button } from './Button'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
-import type { Property, UnitBilling } from '../types/kodi'
+import { formatBuildingPhysicalAddress, type Property, type UnitBilling } from '../types/kodi'
 
 interface ReceiptPrintModalProps {
   unitId: string
@@ -84,6 +84,18 @@ function buildReceiptRows(billing: UnitBilling, property: Property): ReceiptRow[
       }
     }
 
+    if (item.type === 'custom') {
+      return {
+        key: item.id,
+        label: item.description,
+        previous: '—',
+        current: '—',
+        consumed: 'Monthly',
+        rate: formatKes(item.amount),
+        amount: item.amount,
+      }
+    }
+
     return {
       key: item.id,
       label: 'Base rent',
@@ -100,6 +112,7 @@ export function ReceiptPrintModal({ unitId, onClose }: ReceiptPrintModalProps) {
   const { activeProperty, activeWorkspace, getUnitBilling, payments } = useKodi()
   const billing = getUnitBilling(unitId)
   const [issuedAt] = useState(() => new Date().toISOString())
+  const [copied, setCopied] = useState(false)
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -126,6 +139,37 @@ export function ReceiptPrintModal({ unitId, onClose }: ReceiptPrintModalProps) {
     ? `KF-${billing.lastPayment.reference}`
     : `KF-${unit.unitNumber}-${cycle}`
   const issueDate = formatDate(issuedAt)
+  const latestPayment = billing.lastPayment ?? unitPayments[unitPayments.length - 1] ?? null
+  const receiptLink = latestPayment
+    ? `${window.location.origin}/?receipt=${latestPayment.id}`
+    : ''
+  const physicalAddress = formatBuildingPhysicalAddress(activeProperty) || 'Kenya'
+  const isCleared = billing.balanceDue <= 0
+
+  async function handleCopyLink() {
+    if (!receiptLink) {
+      return
+    }
+
+    try {
+      await navigator.clipboard.writeText(receiptLink)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  function handleWhatsApp() {
+    if (!receiptLink) {
+      return
+    }
+
+    const message = `Rent receipt ${receiptNumber} · Unit ${unit.unitNumber} · ${formatKes(
+      latestPayment?.amount ?? 0,
+    )}. View: ${receiptLink}`
+    window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer')
+  }
 
   return createPortal(
     <div className="receipt-print-portal fixed inset-0 z-[80] flex items-center justify-center p-md">
@@ -202,9 +246,13 @@ export function ReceiptPrintModal({ unitId, onClose }: ReceiptPrintModalProps) {
                   <dd className="text-right text-text">{activeProperty.name}</dd>
                 </div>
                 <div className="flex justify-between gap-sm">
-                  <dt className="text-text-muted">Location</dt>
+                  <dt className="text-text-muted">Physical Address</dt>
+                  <dd className="text-right text-text">{physicalAddress}</dd>
+                </div>
+                <div className="flex justify-between gap-sm">
+                  <dt className="text-text-muted">Contact</dt>
                   <dd className="text-right text-text">
-                    {activeProperty.address || activeProperty.location || '—'}
+                    {activeProperty.contactPhone || activeWorkspace.phone || '—'}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-sm">
@@ -337,19 +385,27 @@ export function ReceiptPrintModal({ unitId, onClose }: ReceiptPrintModalProps) {
                   <dt className="text-text-muted">Total Paid</dt>
                   <dd className="text-success">{formatKes(billing.totalPaid)}</dd>
                 </div>
+                <div className="flex justify-between gap-lg">
+                  <dt className="text-text-muted">Latest Ref</dt>
+                  <dd className="text-text">
+                    {latestPayment
+                      ? `${latestPayment.method} · ${latestPayment.reference}`
+                      : '—'}
+                  </dd>
+                </div>
               </dl>
 
               <div
                 className={`print-stamp rounded-md border-2 px-md py-sm text-center ${
-                  billing.balanceDue > 0
-                    ? 'border-danger text-danger'
-                    : 'border-success text-success'
+                  isCleared ? 'border-success text-success' : 'border-danger text-danger'
                 }`}
               >
                 <p className="text-caption uppercase tracking-wide">
-                  {billing.balanceDue > 0 ? 'Balance Due' : 'Paid in Full'}
+                  {isCleared ? 'Cleared' : 'Balance Due'}
                 </p>
-                <p className="text-kpi">{formatKes(billing.balanceDue)}</p>
+                <p className="text-kpi">
+                  {isCleared ? 'CLEARED · KES 0' : formatKes(billing.balanceDue)}
+                </p>
               </div>
             </section>
 
@@ -365,9 +421,31 @@ export function ReceiptPrintModal({ unitId, onClose }: ReceiptPrintModalProps) {
           <p className="text-caption text-text-muted">
             Opens your browser print dialog. Choose “Save as PDF” for a digital copy.
           </p>
-          <div className="flex gap-sm">
+          <div className="flex flex-wrap gap-sm">
             <Button variant="secondary" onClick={onClose}>
               Close
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={handleCopyLink}
+              disabled={!receiptLink}
+              className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+            >
+              {copied ? (
+                <Check className="size-4" aria-hidden="true" />
+              ) : (
+                <Copy className="size-4" aria-hidden="true" />
+              )}
+              {copied ? 'Link Copied' : 'Copy Receipt Link'}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={handleWhatsApp}
+              disabled={!receiptLink}
+              className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+            >
+              <Share2 className="size-4" aria-hidden="true" />
+              Share on WhatsApp
             </Button>
             <Button onClick={() => window.print()}>
               <Printer className="size-4" aria-hidden="true" />

@@ -163,11 +163,25 @@ export function buildUnitBilling(
     )
   }
 
-  const arrears = (openingArrears[unit.id] ?? 0) + unit.arrears
+  for (const charge of property.customRecurringCharges ?? []) {
+    if (!Number.isFinite(charge.amount) || charge.amount <= 0) {
+      continue
+    }
+
+    lineItems.push({
+      ...makeLineItem(unit, 'custom', charge.label || 'Recurring charge', charge.amount),
+      id: `${unit.id}-custom-${charge.id}`,
+    })
+  }
+
+  const openingBalance = unit.openingBalance ?? 0
+  const arrears =
+    (openingArrears[unit.id] ?? 0) + unit.arrears + Math.max(0, openingBalance)
   if (arrears > 0) {
     lineItems.push(makeLineItem(unit, 'arrears', 'Arrears carried forward', arrears))
   }
 
+  const openingCredit = Math.max(0, -openingBalance)
   const totalBilled = lineItems.reduce((sum, item) => sum + item.amount, 0)
 
   return {
@@ -176,8 +190,8 @@ export function buildUnitBilling(
     lineItems,
     totalBilled,
     totalPaid,
-    balanceDue: Math.max(0, totalBilled - totalPaid),
-    status: resolveStatus(totalBilled, totalPaid, arrears),
+    balanceDue: Math.max(0, totalBilled - totalPaid - openingCredit),
+    status: resolveStatus(totalBilled, totalPaid + openingCredit, arrears),
     lastPayment,
   }
 }

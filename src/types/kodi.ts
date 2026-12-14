@@ -17,10 +17,35 @@ export type ExpenseCategory =
   | 'taxes'
   | 'other'
 export type PaymentMethod = 'M-Pesa' | 'Bank Transfer' | 'Cash'
+export type SettlementType = 'bank' | 'paybill' | 'till'
+
+export interface CustomRecurringCharge {
+  id: string
+  label: string
+  amount: number
+}
+
+export interface KenyanBank {
+  name: string
+  paybill: string
+}
+
+export const KENYAN_BANKS: KenyanBank[] = [
+  { name: 'KCB', paybill: '522522' },
+  { name: 'Co-operative Bank', paybill: '400200' },
+  { name: 'Equity Bank', paybill: '247247' },
+  { name: 'NCBA Bank', paybill: '880100' },
+  { name: 'Absa Bank', paybill: '303030' },
+  { name: 'Family Bank', paybill: '222111' },
+  { name: 'Stanbic Bank', paybill: '600100' },
+  { name: 'I&M Bank', paybill: '542542' },
+  { name: 'HF Group', paybill: '100400' },
+  { name: 'Diamond Trust Bank', paybill: '516600' },
+]
 
 export interface InvoiceLineItem {
   id: string
-  type: 'rent' | UtilityType | 'garbage' | 'arrears'
+  type: 'rent' | UtilityType | 'garbage' | 'arrears' | 'custom'
   description: string
   amount: number
   quantity: number | null
@@ -45,6 +70,13 @@ export interface Unit {
   meterPhotoVerified: boolean
   meterReadingAt: string | null
   arrears: number
+  securityDepositHeld: number
+  nationalId: string
+  kraPin: string
+  tenantDocUrl: string
+  secondaryPhones: string[]
+  bankPayerName: string
+  openingBalance: number
 }
 
 export interface MonthlyTrend {
@@ -67,6 +99,17 @@ export interface Property {
   units: Unit[]
   monthlyTrends: MonthlyTrend[]
   billingCycleStartedAt: string | null
+  plotOrBuildingNo: string
+  streetOrRoad: string
+  areaOrEstate: string
+  townAndCounty: string
+  contactPhone: string
+  customRecurringCharges: CustomRecurringCharge[]
+  settlementType: SettlementType
+  payingBank: string
+  accountOrShortcode: string
+  latePenaltyPercent: number
+  currentBillingPeriod: string
 }
 
 export interface Workspace {
@@ -171,6 +214,20 @@ export interface AddPropertyInput {
   garbageFeeMonthly: number
   electricityBillingMode?: BillingMode
   fixedElectricityFee?: number | null
+  plotOrBuildingNo?: string
+  streetOrRoad?: string
+  areaOrEstate?: string
+  townAndCounty?: string
+  contactPhone?: string
+  customRecurringCharges?: CustomRecurringCharge[]
+  settlementType?: SettlementType
+  payingBank?: string
+  accountOrShortcode?: string
+  latePenaltyPercent?: number
+}
+
+export interface UpdatePropertyInput extends Partial<AddPropertyInput> {
+  id: string
 }
 
 export interface AddUnitInput {
@@ -184,6 +241,13 @@ export interface AddUnitInput {
   tenantPhone?: string
   waterMeterOpening?: number
   electricityMeterOpening?: number
+  securityDepositHeld?: number
+  nationalId?: string
+  kraPin?: string
+  tenantDocUrl?: string
+  secondaryPhones?: string[]
+  bankPayerName?: string
+  openingBalance?: number
 }
 
 export interface BulkUnitInput {
@@ -215,6 +279,13 @@ export interface UpdateUnitInput {
   moveInDate?: string | null
   waterMeterBaseline?: number
   electricityMeterBaseline?: number
+  securityDepositHeld?: number
+  nationalId?: string
+  kraPin?: string
+  tenantDocUrl?: string
+  secondaryPhones?: string[]
+  bankPayerName?: string
+  openingBalance?: number
 }
 
 export interface RecordPaymentInput {
@@ -251,4 +322,26 @@ export interface AddExpenseInput {
   vendor?: string
   unitId?: string
   receiptAttached?: boolean
+}
+
+export function formatBuildingPhysicalAddress(
+  building: Pick<
+    Property,
+    | 'plotOrBuildingNo'
+    | 'streetOrRoad'
+    | 'areaOrEstate'
+    | 'townAndCounty'
+    | 'location'
+  >,
+): string {
+  const parts = [
+    building.plotOrBuildingNo,
+    building.streetOrRoad,
+    building.areaOrEstate,
+    building.townAndCounty,
+  ]
+    .map((part) => (part ?? '').trim())
+    .filter((part) => part.length > 0)
+
+  return parts.length > 0 ? parts.join(', ') : (building.location ?? '').trim()
 }

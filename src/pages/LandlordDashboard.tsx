@@ -28,6 +28,7 @@ import {
   Layers,
   Lock,
   MapPin,
+  Pencil,
   Plus,
   Printer,
   Receipt,
@@ -1749,6 +1750,7 @@ export function LandlordDashboard() {
   const [ledgerOpen, setLedgerOpen] = useState(false)
   const [expenseModalOpen, setExpenseModalOpen] = useState(false)
   const [addBuildingOpen, setAddBuildingOpen] = useState(false)
+  const [editBuildingOpen, setEditBuildingOpen] = useState(false)
   const [bulkUnitsOpen, setBulkUnitsOpen] = useState(false)
   const [pinModalOpen, setPinModalOpen] = useState(false)
   const [resetWorkspaceOpen, setResetWorkspaceOpen] = useState(false)
@@ -2135,6 +2137,16 @@ export function LandlordDashboard() {
             <Plus className="size-4" aria-hidden="true" />
             Add Building
           </button>
+          {activeProperty.id ? (
+            <button
+              type="button"
+              onClick={() => setEditBuildingOpen(true)}
+              className="focus-ring inline-flex shrink-0 items-center gap-xs self-stretch rounded-full border border-border bg-surface px-md py-sm text-label text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text"
+            >
+              <Pencil className="size-4" aria-hidden="true" />
+              Building Settings
+            </button>
+          ) : null}
         </div>
 
         <div className="mt-sm flex flex-wrap items-center gap-md rounded-md border border-border bg-surface px-md py-sm font-mono text-caption tabular-nums text-text-muted">
@@ -2620,6 +2632,13 @@ export function LandlordDashboard() {
           <AddPropertyModal
             key="add-building-modal"
             onClose={() => setAddBuildingOpen(false)}
+          />
+        ) : null}
+        {editBuildingOpen ? (
+          <AddPropertyModal
+            key={`edit-building-modal-${activeProperty.id}`}
+            propertyId={activeProperty.id}
+            onClose={() => setEditBuildingOpen(false)}
           />
         ) : null}
         {unitModal.open ? (

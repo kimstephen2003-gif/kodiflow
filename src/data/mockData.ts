@@ -83,6 +83,13 @@ function makeUnit(seed: UnitSeed): Unit {
     meterPhotoVerified: seed.meterPhotoVerified ?? false,
     meterReadingAt: seed.meterReadingAt ?? null,
     arrears: 0,
+    securityDepositHeld: seed.depositAmount ?? 0,
+    nationalId: '',
+    kraPin: '',
+    tenantDocUrl: '',
+    secondaryPhones: [],
+    bankPayerName: '',
+    openingBalance: 0,
   }
 }
 
@@ -153,6 +160,19 @@ export const INITIAL_WORKSPACES: Workspace[] = [
         fixedElectricityFee: null,
         garbageFeeMonthly: 300,
         billingCycleStartedAt: null,
+        plotOrBuildingNo: 'Plot 142',
+        streetOrRoad: 'Thika Road',
+        areaOrEstate: 'Ruiru',
+        townAndCounty: 'Kiambu County',
+        contactPhone: '+254 722 000 111',
+        customRecurringCharges: [
+          { id: 'charge-acacia-security', label: 'Security', amount: 500 },
+        ],
+        settlementType: 'paybill',
+        payingBank: 'KCB',
+        accountOrShortcode: '522522',
+        latePenaltyPercent: 5,
+        currentBillingPeriod: '2026-08',
         monthlyTrends: buildTrends(165000, 137214, 71900),
         units: [
           makeUnit({
@@ -326,6 +346,19 @@ export const INITIAL_WORKSPACES: Workspace[] = [
         fixedElectricityFee: null,
         garbageFeeMonthly: 400,
         billingCycleStartedAt: null,
+        plotOrBuildingNo: 'Plot 27',
+        streetOrRoad: 'Greendale Road',
+        areaOrEstate: 'Membley',
+        townAndCounty: 'Kiambu County',
+        contactPhone: '+254 722 000 111',
+        customRecurringCharges: [
+          { id: 'charge-greendale-service', label: 'Service Charge', amount: 800 },
+        ],
+        settlementType: 'bank',
+        payingBank: 'Equity Bank',
+        accountOrShortcode: '247247',
+        latePenaltyPercent: 3,
+        currentBillingPeriod: '2026-08',
         monthlyTrends: buildTrends(105000, 72150, 24400),
         units: [
           makeUnit({
@@ -450,6 +483,17 @@ export const INITIAL_WORKSPACES: Workspace[] = [
         fixedElectricityFee: 800,
         garbageFeeMonthly: 200,
         billingCycleStartedAt: null,
+        plotOrBuildingNo: 'Plot 8',
+        streetOrRoad: 'Gate C Road',
+        areaOrEstate: 'Juja',
+        townAndCounty: 'Kiambu County',
+        contactPhone: '+254 720 300 222',
+        customRecurringCharges: [],
+        settlementType: 'till',
+        payingBank: '',
+        accountOrShortcode: '5412345',
+        latePenaltyPercent: 0,
+        currentBillingPeriod: '2026-08',
         monthlyTrends: buildTrends(66000, 52140, 28700),
         units: [
           makeUnit({

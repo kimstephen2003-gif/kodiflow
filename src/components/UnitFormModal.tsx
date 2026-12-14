@@ -19,6 +19,7 @@ interface UnitErrors {
   tenantName?: string
   waterOpening?: string
   electricityOpening?: string
+  openingBalance?: string
   form?: string
 }
 
@@ -76,6 +77,19 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
   const [status, setStatus] = useState<UnitStatus>(existing?.status ?? 'vacant')
   const [tenantName, setTenantName] = useState(existing?.tenantName ?? '')
   const [tenantPhone, setTenantPhone] = useState(existing?.tenantPhone ?? '')
+  const [secondaryPhones, setSecondaryPhones] = useState(
+    existing?.secondaryPhones.join(', ') ?? '',
+  )
+  const [bankPayerName, setBankPayerName] = useState(existing?.bankPayerName ?? '')
+  const [nationalId, setNationalId] = useState(existing?.nationalId ?? '')
+  const [kraPin, setKraPin] = useState(existing?.kraPin ?? '')
+  const [tenantDocUrl, setTenantDocUrl] = useState(existing?.tenantDocUrl ?? '')
+  const [securityDepositHeld, setSecurityDepositHeld] = useState(
+    existing ? String(existing.securityDepositHeld) : '',
+  )
+  const [openingBalance, setOpeningBalance] = useState(
+    existing ? String(existing.openingBalance) : '',
+  )
   const [waterOpening, setWaterOpening] = useState(
     existing ? String(existing.waterMeterPrevious) : '',
   )
@@ -105,6 +119,12 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
     const parsedFloor = parseOptionalNumber(floor)
     const parsedWater = parseOptionalNumber(waterOpening)
     const parsedElectricity = parseOptionalNumber(electricityOpening)
+    const parsedSecurityDeposit = parseOptionalNumber(securityDepositHeld)
+    const parsedOpeningBalance = openingBalance.trim() === '' ? 0 : Number(openingBalance)
+    const secondaryPhoneList = secondaryPhones
+      .split(/[,;\n]+/)
+      .map((phone) => phone.trim())
+      .filter((phone) => phone.length > 0)
 
     if (!unitNumber.trim()) {
       nextErrors.unitNumber = 'Unit code is required.'
@@ -138,6 +158,14 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
       nextErrors.electricityOpening = 'Opening KPLC reading must be zero or more.'
     }
 
+    if (securityDepositHeld.trim() !== '' && parsedSecurityDeposit === null) {
+      nextErrors.deposit = 'Security deposit must be zero or more.'
+    }
+
+    if (openingBalance.trim() !== '' && !Number.isFinite(parsedOpeningBalance)) {
+      nextErrors.openingBalance = 'Opening balance must be a valid number.'
+    }
+
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors)
       return
@@ -156,6 +184,13 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
           tenantPhone: status === 'occupied' ? tenantPhone : null,
           waterMeterBaseline: parsedWater ?? undefined,
           electricityMeterBaseline: parsedElectricity ?? undefined,
+          securityDepositHeld: parsedSecurityDeposit ?? undefined,
+          nationalId,
+          kraPin,
+          tenantDocUrl,
+          secondaryPhones: secondaryPhoneList,
+          bankPayerName,
+          openingBalance: parsedOpeningBalance,
         })
       } else {
         addUnit({
@@ -169,6 +204,13 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
           tenantPhone,
           waterMeterOpening: parsedWater ?? 0,
           electricityMeterOpening: parsedElectricity ?? 0,
+          securityDepositHeld: parsedSecurityDeposit ?? 0,
+          nationalId,
+          kraPin,
+          tenantDocUrl,
+          secondaryPhones: secondaryPhoneList,
+          bankPayerName,
+          openingBalance: parsedOpeningBalance,
         })
       }
 
@@ -428,6 +470,128 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
               />
             </div>
           </div>
+
+          <fieldset className="rounded-md border border-border p-sm">
+            <legend className="px-xs text-caption uppercase tracking-wide text-text-muted">
+              Tenant KYC &amp; Deposit Vault
+            </legend>
+            <div className="grid gap-md sm:grid-cols-2">
+              <div>
+                <label htmlFor="unit-security-deposit" className="text-caption text-text-muted">
+                  Security Deposit Held (KES)
+                </label>
+                <input
+                  id="unit-security-deposit"
+                  value={securityDepositHeld}
+                  onChange={(event) => {
+                    setSecurityDepositHeld(event.target.value)
+                    setErrors((current) => ({ ...current, deposit: undefined, form: undefined }))
+                  }}
+                  inputMode="decimal"
+                  placeholder="e.g. 12000"
+                  aria-invalid={Boolean(errors.deposit)}
+                  className={`${inputBase} font-mono tabular-nums ${
+                    errors.deposit ? inputError : inputOk
+                  }`}
+                />
+                {errors.deposit ? (
+                  <p className="mt-xs text-caption text-danger">{errors.deposit}</p>
+                ) : null}
+              </div>
+
+              <div>
+                <label htmlFor="unit-opening-balance" className="text-caption text-text-muted">
+                  Opening Balance (KES)
+                </label>
+                <input
+                  id="unit-opening-balance"
+                  value={openingBalance}
+                  onChange={(event) => {
+                    setOpeningBalance(event.target.value)
+                    setErrors((current) => ({
+                      ...current,
+                      openingBalance: undefined,
+                      form: undefined,
+                    }))
+                  }}
+                  inputMode="decimal"
+                  placeholder="Positive = arrears, negative = credit"
+                  aria-invalid={Boolean(errors.openingBalance)}
+                  className={`${inputBase} font-mono tabular-nums ${
+                    errors.openingBalance ? inputError : inputOk
+                  }`}
+                />
+                <p className="mt-xs text-caption text-text-muted">
+                  Positive carries arrears, negative keeps an overpayment credit.
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="unit-national-id" className="text-caption text-text-muted">
+                  National ID
+                </label>
+                <input
+                  id="unit-national-id"
+                  value={nationalId}
+                  onChange={(event) => setNationalId(event.target.value)}
+                  placeholder="e.g. 12345678"
+                  className={`${inputBase} ${inputOk}`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="unit-kra-pin" className="text-caption text-text-muted">
+                  KRA PIN
+                </label>
+                <input
+                  id="unit-kra-pin"
+                  value={kraPin}
+                  onChange={(event) => setKraPin(event.target.value.toUpperCase())}
+                  placeholder="e.g. A123456789Z"
+                  className={`${inputBase} ${inputOk}`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="unit-bank-payer" className="text-caption text-text-muted">
+                  Bank Payer Name
+                </label>
+                <input
+                  id="unit-bank-payer"
+                  value={bankPayerName}
+                  onChange={(event) => setBankPayerName(event.target.value)}
+                  placeholder="Name on bank payment"
+                  className={`${inputBase} ${inputOk}`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="unit-tenant-doc" className="text-caption text-text-muted">
+                  ID / Agreement Document
+                </label>
+                <input
+                  id="unit-tenant-doc"
+                  value={tenantDocUrl}
+                  onChange={(event) => setTenantDocUrl(event.target.value)}
+                  placeholder="Paste a document URL or upload link"
+                  className={`${inputBase} ${inputOk}`}
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label htmlFor="unit-secondary-phones" className="text-caption text-text-muted">
+                  Secondary Phones
+                </label>
+                <input
+                  id="unit-secondary-phones"
+                  value={secondaryPhones}
+                  onChange={(event) => setSecondaryPhones(event.target.value)}
+                  placeholder="Comma-separated, e.g. +254 700 111 222, +254 733 444 555"
+                  className={`${inputBase} ${inputOk}`}
+                />
+              </div>
+            </div>
+          </fieldset>
 
           <div className="grid gap-md sm:grid-cols-2">
             <div>

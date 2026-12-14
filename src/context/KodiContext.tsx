@@ -15,7 +15,7 @@ import {
   INITIAL_PAYMENTS,
   INITIAL_WORKSPACES,
 } from '../data/mockData'
-import { buildPropertyBilling, isPaymentInCycle } from '../lib/billing'
+import { buildPropertyBilling, buildUnitBilling, isPaymentInCycle } from '../lib/billing'
 import { formatDate } from '../lib/format'
 import { supabase } from '../lib/supabase'
 import type {
@@ -27,6 +27,7 @@ import type {
   BulkUnitInput,
   BulkUnitResult,
   CreateWorkspaceInput,
+  CustomRecurringCharge,
   Expense,
   ExpenseCategory,
   MeterPhotoProof,
@@ -39,11 +40,13 @@ import type {
   PropertyMetrics,
   RecordPaymentInput,
   Role,
+  SettlementType,
   SubmitMeterReadingInput,
   Theme,
   Unit,
   UnitBilling,
   UnitStatus,
+  UpdatePropertyInput,
   UpdateUnitInput,
   UtilityType,
   Workspace,
@@ -99,6 +102,7 @@ export interface KodiContextValue {
   deleteExpense: (expenseId: string) => void
   updateUnitStatus: (unitId: string, status: UnitStatus) => void
   addProperty: (input: AddPropertyInput) => Property
+  updateProperty: (input: UpdatePropertyInput) => void
   addUnit: (input: AddUnitInput) => Unit
   bulkAddUnits: (input: BulkUnitInput) => BulkUnitResult
   updateUnit: (unitId: string, input: UpdateUnitInput) => void
@@ -132,6 +136,62 @@ function slugify(value: string): string {
     .trim()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
+}
+
+export function currentBillingPeriod(date: Date = new Date()): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  return `${year}-${month}`
+}
+
+function defaultPropertyExtras(): Pick<
+  Property,
+  | 'plotOrBuildingNo'
+  | 'streetOrRoad'
+  | 'areaOrEstate'
+  | 'townAndCounty'
+  | 'contactPhone'
+  | 'customRecurringCharges'
+  | 'settlementType'
+  | 'payingBank'
+  | 'accountOrShortcode'
+  | 'latePenaltyPercent'
+  | 'currentBillingPeriod'
+> {
+  return {
+    plotOrBuildingNo: '',
+    streetOrRoad: '',
+    areaOrEstate: '',
+    townAndCounty: '',
+    contactPhone: '',
+    customRecurringCharges: [],
+    settlementType: 'paybill',
+    payingBank: '',
+    accountOrShortcode: '',
+    latePenaltyPercent: 0,
+    currentBillingPeriod: currentBillingPeriod(),
+  }
+}
+
+function defaultUnitExtras(): Pick<
+  Unit,
+  | 'securityDepositHeld'
+  | 'nationalId'
+  | 'kraPin'
+  | 'tenantDocUrl'
+  | 'secondaryPhones'
+  | 'bankPayerName'
+  | 'openingBalance'
+> {
+  return {
+    securityDepositHeld: 0,
+    nationalId: '',
+    kraPin: '',
+    tenantDocUrl: '',
+    secondaryPhones: [],
+    bankPayerName: '',
+    openingBalance: 0,
+  }
 }
 
 export type MeterPhotoMap = Record<string, MeterPhotoProof>
@@ -364,6 +424,41 @@ function deriveFloor(unitNumber: string): number {
   return Math.max(1, Math.floor(numericPart / 100) || 1)
 }
 
+function roundMoney(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+function rolloverProperty(
+  property: Property,
+  payments: Payment[],
+  openingArrears: Record<string, number>,
+  period: string,
+  rolledAt: string,
+): Property {
+  return {
+    ...property,
+    currentBillingPeriod: period,
+    billingCycleStartedAt: rolledAt,
+    units: property.units.map((unit) => {
+      if (unit.status !== 'occupied') {
+        return unit
+      }
+
+      const billing = buildUnitBilling(unit, property, payments, openingArrears)
+      const openingCredit = Math.max(0, -unit.openingBalance)
+      const balance = roundMoney(billing.totalBilled - billing.totalPaid - openingCredit)
+
+      return {
+        ...unit,
+        arrears: balance >= 0 ? balance : 0,
+        openingBalance: balance >= 0 ? 0 : balance,
+        waterMeterPrevious: unit.waterMeterCurrent,
+        electricityMeterPrevious: unit.electricityMeterCurrent,
+      }
+    }),
+  }
+}
+
 function buildStarterWorkspace(input: CreateWorkspaceInput): Workspace {
   const name = input.name.trim()
   const ownerName = input.ownerName.trim()
@@ -396,6 +491,7 @@ function buildStarterWorkspace(input: CreateWorkspaceInput): Workspace {
     meterPhotoVerified: false,
     meterReadingAt: null,
     arrears: 0,
+    ...defaultUnitExtras(),
   }))
 
   const ownerEmail =
@@ -425,6 +521,7 @@ function buildStarterWorkspace(input: CreateWorkspaceInput): Workspace {
         garbageFeeMonthly: 300,
         monthlyTrends: [],
         billingCycleStartedAt: null,
+        ...defaultPropertyExtras(),
         units: createdUnits,
       },
     ],
@@ -460,6 +557,17 @@ interface PropertyRow {
   garbage_fee_monthly: number | null
   monthly_trends: unknown
   billing_cycle_started_at: string | null
+  plot_or_building_no?: string | null
+  street_or_road?: string | null
+  area_or_estate?: string | null
+  town_and_county?: string | null
+  contact_phone?: string | null
+  custom_recurring_charges?: unknown
+  settlement_type?: string | null
+  paying_bank?: string | null
+  account_or_shortcode?: string | null
+  late_penalty_percent?: number | null
+  current_billing_period?: string | null
 }
 
 interface UnitRow {
@@ -481,6 +589,13 @@ interface UnitRow {
   meter_photo_verified: boolean | null
   meter_reading_at: string | null
   arrears: number | null
+  security_deposit_held?: number | null
+  national_id?: string | null
+  kra_pin?: string | null
+  tenant_doc_url?: string | null
+  secondary_phones?: unknown
+  bank_payer_name?: string | null
+  opening_balance?: number | null
 }
 
 interface PaymentRow {
@@ -578,6 +693,49 @@ function normalizeMonthlyTrends(value: unknown): MonthlyTrend[] {
   })
 }
 
+function normalizeCustomCharges(value: unknown): CustomRecurringCharge[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+
+  return value.flatMap((entry, index) => {
+    if (!entry || typeof entry !== 'object') {
+      return []
+    }
+
+    const charge = entry as Record<string, unknown>
+    const label = typeof charge.label === 'string' ? charge.label.trim() : ''
+    const amount = toNumber(charge.amount)
+
+    if (!label) {
+      return []
+    }
+
+    return [
+      {
+        id: typeof charge.id === 'string' && charge.id ? charge.id : `charge-${index}`,
+        label,
+        amount,
+      },
+    ]
+  })
+}
+
+function normalizeStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+
+  return value
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+}
+
+function normalizeSettlementType(value: string | null): SettlementType {
+  return value === 'bank' || value === 'till' ? value : 'paybill'
+}
+
 function rowToUnit(row: UnitRow): Unit {
   return {
     id: row.id,
@@ -597,6 +755,13 @@ function rowToUnit(row: UnitRow): Unit {
     meterPhotoVerified: Boolean(row.meter_photo_verified),
     meterReadingAt: row.meter_reading_at,
     arrears: toNumber(row.arrears),
+    securityDepositHeld: toNumber(row.security_deposit_held),
+    nationalId: row.national_id ?? '',
+    kraPin: row.kra_pin ?? '',
+    tenantDocUrl: row.tenant_doc_url ?? '',
+    secondaryPhones: normalizeStringArray(row.secondary_phones),
+    bankPayerName: row.bank_payer_name ?? '',
+    openingBalance: toNumber(row.opening_balance),
   }
 }
 
@@ -615,6 +780,17 @@ function rowToProperty(row: PropertyRow, units: Unit[]): Property {
     garbageFeeMonthly: toNumber(row.garbage_fee_monthly),
     monthlyTrends: normalizeMonthlyTrends(row.monthly_trends),
     billingCycleStartedAt: row.billing_cycle_started_at ?? null,
+    plotOrBuildingNo: row.plot_or_building_no ?? '',
+    streetOrRoad: row.street_or_road ?? '',
+    areaOrEstate: row.area_or_estate ?? '',
+    townAndCounty: row.town_and_county ?? '',
+    contactPhone: row.contact_phone ?? '',
+    customRecurringCharges: normalizeCustomCharges(row.custom_recurring_charges),
+    settlementType: normalizeSettlementType(row.settlement_type ?? null),
+    payingBank: row.paying_bank ?? '',
+    accountOrShortcode: row.account_or_shortcode ?? '',
+    latePenaltyPercent: toNumber(row.late_penalty_percent),
+    currentBillingPeriod: row.current_billing_period ?? currentBillingPeriod(),
     units,
   }
 }
@@ -999,6 +1175,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const syncRef = useRef<{ userId: string; promise: Promise<CloudSnapshot> } | null>(null)
   const clearedPortfolioRef = useRef(false)
   const clearedUserIdRef = useRef<string | null>(null)
+  const rolledPeriodsRef = useRef<Set<string>>(new Set())
   const emptyWorkspace = useMemo<Workspace>(
     () => ({
       id: '',
@@ -1028,6 +1205,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       units: [],
       monthlyTrends: [],
       billingCycleStartedAt: null,
+      ...defaultPropertyExtras(),
     }),
     [],
   )
@@ -1204,6 +1382,131 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     }
   }, [user])
 
+  useEffect(() => {
+    const thisPeriod = currentBillingPeriod()
+    const rolledAt = new Date().toISOString()
+    const initialised: Property[] = []
+    const rolled: Property[] = []
+
+    for (const workspace of workspaces) {
+      for (const property of workspace.properties) {
+        if (!property.currentBillingPeriod) {
+          initialised.push({ ...property, currentBillingPeriod: thisPeriod })
+          continue
+        }
+
+        if (property.currentBillingPeriod >= thisPeriod) {
+          continue
+        }
+
+        const key = `${property.id}:${property.currentBillingPeriod}`
+
+        if (rolledPeriodsRef.current.has(key)) {
+          continue
+        }
+
+        rolledPeriodsRef.current.add(key)
+        const hasOccupied = property.units.some((unit) => unit.status === 'occupied')
+        rolled.push(
+          hasOccupied
+            ? rolloverProperty(property, payments, openingArrears, thisPeriod, rolledAt)
+            : { ...property, currentBillingPeriod: thisPeriod },
+        )
+      }
+    }
+
+    if (initialised.length === 0 && rolled.length === 0) {
+      return
+    }
+
+    const replacements = new Map<string, Property>()
+
+    for (const property of [...initialised, ...rolled]) {
+      replacements.set(property.id, property)
+    }
+
+    setWorkspaces((current) =>
+      current.map((workspace) => ({
+        ...workspace,
+        properties: workspace.properties.map(
+          (property) => replacements.get(property.id) ?? property,
+        ),
+      })),
+    )
+
+    if (rolled.length > 0) {
+      const rolledUnitIds = new Set(
+        rolled.flatMap((property) =>
+          property.units
+            .filter((unit) => unit.status === 'occupied')
+            .map((unit) => unit.id),
+        ),
+      )
+
+      setOpeningArrears((current) => {
+        const next = { ...current }
+        let changed = false
+
+        for (const unitId of rolledUnitIds) {
+          if (unitId in next) {
+            delete next[unitId]
+            changed = true
+          }
+        }
+
+        return changed ? next : current
+      })
+    }
+
+    if (!supabase || !user || rolled.length === 0) {
+      return
+    }
+
+    const client = supabase
+
+    void (async () => {
+      for (const property of rolled) {
+        const { error: propertyError } = await client
+          .from('properties')
+          .update({
+            current_billing_period: property.currentBillingPeriod,
+            billing_cycle_started_at: property.billingCycleStartedAt,
+          })
+          .eq('id', property.id)
+
+        if (propertyError) {
+          setSyncError(
+            `Automatic billing rollover could not be saved: ${propertyError.message}`,
+          )
+          continue
+        }
+
+        for (const unit of property.units) {
+          if (unit.status !== 'occupied') {
+            continue
+          }
+
+          const { error: unitError } = await client
+            .from('units')
+            .update({
+              arrears: unit.arrears,
+              opening_balance: unit.openingBalance,
+              water_meter_previous: unit.waterMeterPrevious,
+              electricity_meter_previous: unit.electricityMeterPrevious,
+              amount_paid: 0,
+            })
+            .eq('id', unit.id)
+
+          if (unitError) {
+            setSyncError(
+              `Automatic billing rollover could not be applied to unit ${unit.unitNumber}: ${unitError.message}`,
+            )
+          }
+        }
+      }
+    })()
+  }, [openingArrears, payments, user, workspaces])
+
   const toggleTheme = useCallback(() => {
     setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
   }, [])
@@ -1356,13 +1659,15 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
   const selectProperty = useCallback(
     (propertyId: string) => {
-      if (!activeWorkspace.properties.some((property) => property.id === propertyId)) {
-        return
+      for (const workspace of workspaces) {
+        if (workspace.properties.some((property) => property.id === propertyId)) {
+          setActiveWorkspaceId(workspace.id)
+          setActivePropertyId(propertyId)
+          return
+        }
       }
-
-      setActivePropertyId(propertyId)
     },
-    [activeWorkspace],
+    [workspaces],
   )
 
   const getUnitBilling = useCallback(
@@ -1804,6 +2109,17 @@ export function KodiProvider({ children }: { children: ReactNode }) {
             garbage_fee_monthly: property.garbageFeeMonthly,
             monthly_trends: property.monthlyTrends,
             billing_cycle_started_at: property.billingCycleStartedAt,
+            plot_or_building_no: property.plotOrBuildingNo,
+            street_or_road: property.streetOrRoad,
+            area_or_estate: property.areaOrEstate,
+            town_and_county: property.townAndCounty,
+            contact_phone: property.contactPhone,
+            custom_recurring_charges: property.customRecurringCharges,
+            settlement_type: property.settlementType,
+            paying_bank: property.payingBank,
+            account_or_shortcode: property.accountOrShortcode,
+            late_penalty_percent: property.latePenaltyPercent,
+            current_billing_period: property.currentBillingPeriod,
           })
 
           if (propertyError) {
@@ -1832,6 +2148,13 @@ export function KodiProvider({ children }: { children: ReactNode }) {
               meter_reading_at: unit.meterReadingAt,
               amount_paid: 0,
               arrears: unit.arrears,
+              security_deposit_held: unit.securityDepositHeld,
+              national_id: unit.nationalId,
+              kra_pin: unit.kraPin,
+              tenant_doc_url: unit.tenantDocUrl,
+              secondary_phones: unit.secondaryPhones,
+              bank_payer_name: unit.bankPayerName,
+              opening_balance: unit.openingBalance,
             })),
           )
 
@@ -1878,6 +2201,19 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           : 0,
         monthlyTrends: [],
         billingCycleStartedAt: null,
+        plotOrBuildingNo: input.plotOrBuildingNo?.trim() ?? '',
+        streetOrRoad: input.streetOrRoad?.trim() ?? '',
+        areaOrEstate: input.areaOrEstate?.trim() ?? '',
+        townAndCounty: input.townAndCounty?.trim() ?? '',
+        contactPhone: input.contactPhone?.trim() ?? '',
+        customRecurringCharges: normalizeCustomCharges(input.customRecurringCharges),
+        settlementType: input.settlementType ?? 'paybill',
+        payingBank: input.payingBank?.trim() ?? '',
+        accountOrShortcode: input.accountOrShortcode?.trim() ?? '',
+        latePenaltyPercent: Number.isFinite(input.latePenaltyPercent)
+          ? Math.max(0, input.latePenaltyPercent as number)
+          : 0,
+        currentBillingPeriod: currentBillingPeriod(),
         units: [],
       }
       const hasWorkspace = Boolean(activeWorkspace.id)
@@ -1961,6 +2297,17 @@ export function KodiProvider({ children }: { children: ReactNode }) {
             garbage_fee_monthly: property.garbageFeeMonthly,
             monthly_trends: property.monthlyTrends,
             billing_cycle_started_at: property.billingCycleStartedAt,
+            plot_or_building_no: property.plotOrBuildingNo,
+            street_or_road: property.streetOrRoad,
+            area_or_estate: property.areaOrEstate,
+            town_and_county: property.townAndCounty,
+            contact_phone: property.contactPhone,
+            custom_recurring_charges: property.customRecurringCharges,
+            settlement_type: property.settlementType,
+            paying_bank: property.payingBank,
+            account_or_shortcode: property.accountOrShortcode,
+            late_penalty_percent: property.latePenaltyPercent,
+            current_billing_period: property.currentBillingPeriod,
           })
 
           if (error) {
@@ -1972,6 +2319,114 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       return property
     },
     [activePropertyId, activeWorkspace, activeWorkspaceId, user, workspaces],
+  )
+
+  const updatePropertySettings = useCallback(
+    (input: UpdatePropertyInput) => {
+      const property = workspaces
+        .flatMap((workspace) => workspace.properties)
+        .find((candidate) => candidate.id === input.id)
+
+      if (!property) {
+        throw new Error('Building not found.')
+      }
+
+      const nextLocation =
+        input.location !== undefined ? input.location.trim() : property.location
+      const patched: Property = {
+        ...property,
+        name: input.name?.trim() || property.name,
+        location: nextLocation,
+        address: input.location !== undefined ? nextLocation : property.address,
+        waterRatePerCubicMeter:
+          input.waterRatePerCubicMeter !== undefined &&
+          Number.isFinite(input.waterRatePerCubicMeter)
+            ? Math.max(0, input.waterRatePerCubicMeter)
+            : property.waterRatePerCubicMeter,
+        electricityRatePerKwh:
+          input.electricityRatePerKwh !== undefined
+            ? input.electricityRatePerKwh
+            : property.electricityRatePerKwh,
+        garbageFeeMonthly:
+          input.garbageFeeMonthly !== undefined &&
+          Number.isFinite(input.garbageFeeMonthly)
+            ? Math.max(0, input.garbageFeeMonthly)
+            : property.garbageFeeMonthly,
+        plotOrBuildingNo:
+          input.plotOrBuildingNo !== undefined
+            ? input.plotOrBuildingNo.trim()
+            : property.plotOrBuildingNo,
+        streetOrRoad:
+          input.streetOrRoad !== undefined
+            ? input.streetOrRoad.trim()
+            : property.streetOrRoad,
+        areaOrEstate:
+          input.areaOrEstate !== undefined
+            ? input.areaOrEstate.trim()
+            : property.areaOrEstate,
+        townAndCounty:
+          input.townAndCounty !== undefined
+            ? input.townAndCounty.trim()
+            : property.townAndCounty,
+        contactPhone:
+          input.contactPhone !== undefined
+            ? input.contactPhone.trim()
+            : property.contactPhone,
+        customRecurringCharges:
+          input.customRecurringCharges !== undefined
+            ? normalizeCustomCharges(input.customRecurringCharges)
+            : property.customRecurringCharges,
+        settlementType: input.settlementType ?? property.settlementType,
+        payingBank:
+          input.payingBank !== undefined ? input.payingBank.trim() : property.payingBank,
+        accountOrShortcode:
+          input.accountOrShortcode !== undefined
+            ? input.accountOrShortcode.trim()
+            : property.accountOrShortcode,
+        latePenaltyPercent:
+          input.latePenaltyPercent !== undefined &&
+          Number.isFinite(input.latePenaltyPercent)
+            ? Math.max(0, input.latePenaltyPercent)
+            : property.latePenaltyPercent,
+      }
+      const previousWorkspaces = workspaces
+
+      setWorkspaces((current) => updateProperty(current, input.id, () => patched))
+
+      if (supabase && user) {
+        const client = supabase
+
+        void (async () => {
+          const { error } = await client
+            .from('properties')
+            .update({
+              name: patched.name,
+              location: patched.location,
+              address: patched.address,
+              water_rate_per_cubic_meter: patched.waterRatePerCubicMeter,
+              electricity_rate_per_kwh: patched.electricityRatePerKwh,
+              garbage_fee_monthly: patched.garbageFeeMonthly,
+              plot_or_building_no: patched.plotOrBuildingNo,
+              street_or_road: patched.streetOrRoad,
+              area_or_estate: patched.areaOrEstate,
+              town_and_county: patched.townAndCounty,
+              contact_phone: patched.contactPhone,
+              custom_recurring_charges: patched.customRecurringCharges,
+              settlement_type: patched.settlementType,
+              paying_bank: patched.payingBank,
+              account_or_shortcode: patched.accountOrShortcode,
+              late_penalty_percent: patched.latePenaltyPercent,
+            })
+            .eq('id', input.id)
+
+          if (error) {
+            setWorkspaces(previousWorkspaces)
+            setSyncError(`Building could not be updated: ${error.message}`)
+          }
+        })()
+      }
+    },
+    [user, workspaces],
   )
 
   const addUnit = useCallback(
@@ -2026,6 +2481,17 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         meterPhotoVerified: false,
         meterReadingAt: null,
         arrears: 0,
+        securityDepositHeld: Number.isFinite(input.securityDepositHeld)
+          ? Math.max(0, input.securityDepositHeld as number)
+          : 0,
+        nationalId: input.nationalId?.trim() ?? '',
+        kraPin: input.kraPin?.trim() ?? '',
+        tenantDocUrl: input.tenantDocUrl?.trim() ?? '',
+        secondaryPhones: normalizeStringArray(input.secondaryPhones),
+        bankPayerName: input.bankPayerName?.trim() ?? '',
+        openingBalance: Number.isFinite(input.openingBalance)
+          ? (input.openingBalance as number)
+          : 0,
       }
       const propertyId = activeProperty.id
       const previousWorkspaces = workspaces
@@ -2063,6 +2529,13 @@ export function KodiProvider({ children }: { children: ReactNode }) {
             meter_reading_at: unit.meterReadingAt,
             amount_paid: 0,
             arrears: unit.arrears,
+            security_deposit_held: unit.securityDepositHeld,
+            national_id: unit.nationalId,
+            kra_pin: unit.kraPin,
+            tenant_doc_url: unit.tenantDocUrl,
+            secondary_phones: unit.secondaryPhones,
+            bank_payer_name: unit.bankPayerName,
+            opening_balance: unit.openingBalance,
           })
 
           if (error) {
@@ -2155,6 +2628,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
             meterPhotoVerified: false,
             meterReadingAt: null,
             arrears: 0,
+            ...defaultUnitExtras(),
           })
         }
       }
@@ -2207,6 +2681,13 @@ export function KodiProvider({ children }: { children: ReactNode }) {
                 meter_photo_verified: unit.meterPhotoVerified,
                 meter_reading_at: unit.meterReadingAt,
                 amount_paid: 0,
+                security_deposit_held: unit.securityDepositHeld,
+                national_id: unit.nationalId,
+                kra_pin: unit.kraPin,
+                tenant_doc_url: unit.tenantDocUrl,
+                secondary_phones: unit.secondaryPhones,
+                bank_payer_name: unit.bankPayerName,
+                opening_balance: unit.openingBalance,
               })),
             )
             .select()
@@ -2318,6 +2799,32 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           electricityBaseline !== null
             ? Math.max(electricityBaseline, existing.electricityMeterCurrent)
             : existing.electricityMeterCurrent,
+        securityDepositHeld:
+          input.securityDepositHeld !== undefined &&
+          Number.isFinite(input.securityDepositHeld)
+            ? Math.max(0, input.securityDepositHeld)
+            : existing.securityDepositHeld,
+        nationalId:
+          input.nationalId !== undefined
+            ? input.nationalId.trim()
+            : existing.nationalId,
+        kraPin: input.kraPin !== undefined ? input.kraPin.trim() : existing.kraPin,
+        tenantDocUrl:
+          input.tenantDocUrl !== undefined
+            ? input.tenantDocUrl.trim()
+            : existing.tenantDocUrl,
+        secondaryPhones:
+          input.secondaryPhones !== undefined
+            ? normalizeStringArray(input.secondaryPhones)
+            : existing.secondaryPhones,
+        bankPayerName:
+          input.bankPayerName !== undefined
+            ? input.bankPayerName.trim()
+            : existing.bankPayerName,
+        openingBalance:
+          input.openingBalance !== undefined && Number.isFinite(input.openingBalance)
+            ? input.openingBalance
+            : existing.openingBalance,
       }
       const previousWorkspaces = workspaces
 
@@ -2343,6 +2850,13 @@ export function KodiProvider({ children }: { children: ReactNode }) {
               water_meter_current: patched.waterMeterCurrent,
               electricity_meter_previous: patched.electricityMeterPrevious,
               electricity_meter_current: patched.electricityMeterCurrent,
+              security_deposit_held: patched.securityDepositHeld,
+              national_id: patched.nationalId,
+              kra_pin: patched.kraPin,
+              tenant_doc_url: patched.tenantDocUrl,
+              secondary_phones: patched.secondaryPhones,
+              bank_payer_name: patched.bankPayerName,
+              opening_balance: patched.openingBalance,
             })
             .eq('id', unitId)
 
@@ -2378,6 +2892,13 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         meterPhotoVerified: false,
         meterReadingAt: null,
         arrears: 0,
+        securityDepositHeld: 0,
+        nationalId: '',
+        kraPin: '',
+        tenantDocUrl: '',
+        secondaryPhones: [],
+        bankPayerName: '',
+        openingBalance: 0,
       }
 
       setWorkspaces((current) => updateUnit(current, unitId, () => vacated))
@@ -2410,6 +2931,13 @@ export function KodiProvider({ children }: { children: ReactNode }) {
               meter_reading_at: null,
               amount_paid: 0,
               arrears: 0,
+              security_deposit_held: 0,
+              national_id: '',
+              kra_pin: '',
+              tenant_doc_url: '',
+              secondary_phones: [],
+              bank_payer_name: '',
+              opening_balance: 0,
             })
             .eq('id', unitId)
 
@@ -2534,6 +3062,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       updateProperty(current, property.id, (currentProperty) => ({
         ...currentProperty,
         billingCycleStartedAt: startedAt,
+        currentBillingPeriod: currentBillingPeriod(),
         units: currentProperty.units.map((unit) => {
           if (unit.status !== 'occupied') {
             return unit
@@ -2574,7 +3103,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
     const { error: propertyError } = await client
       .from('properties')
-      .update({ billing_cycle_started_at: startedAt })
+      .update({
+        billing_cycle_started_at: startedAt,
+        current_billing_period: currentBillingPeriod(),
+      })
       .eq('id', property.id)
 
     if (propertyError) {
@@ -2624,7 +3156,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
         await client
           .from('properties')
-          .update({ billing_cycle_started_at: property.billingCycleStartedAt })
+          .update({
+            billing_cycle_started_at: property.billingCycleStartedAt,
+            current_billing_period: property.currentBillingPeriod,
+          })
           .eq('id', property.id)
         setWorkspaces(previousWorkspaces)
         setOpeningArrears(previousArrears)
@@ -2805,6 +3340,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     deleteExpense,
     updateUnitStatus,
     addProperty,
+    updateProperty: updatePropertySettings,
     addUnit,
     bulkAddUnits,
     updateUnit: updateUnitDetails,
