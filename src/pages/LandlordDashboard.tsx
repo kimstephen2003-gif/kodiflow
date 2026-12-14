@@ -29,6 +29,7 @@ import {
   Eye,
   Gauge,
   KeyRound,
+  Landmark,
   Layers,
   Lock,
   MapPin,
@@ -44,6 +45,7 @@ import {
   Users,
   Wallet,
   Wrench,
+  X,
   Zap,
   type LucideIcon,
 } from 'lucide-react'
@@ -56,6 +58,7 @@ import { Button } from '../components/Button'
 import { ConfirmDeleteButton } from '../components/ConfirmDeleteButton'
 import { ExpenseFormModal } from '../components/ExpenseFormModal'
 import { InvoiceDrawer } from '../components/InvoiceDrawer'
+import { KraTaxReportModal, kraDeadlineSnapshot } from '../components/KraTaxReportModal'
 import { ModalShell } from '../components/ModalShell'
 import { PortfolioLedgerModal } from '../components/PortfolioLedgerModal'
 import { PropertySetupWizard } from '../components/PropertySetupWizard'
@@ -1670,22 +1673,156 @@ function ResetWorkspaceModal({ onClose }: { onClose: () => void }) {
   )
 }
 
-function reminderMessage(propertyName: string, billing: UnitBilling): string {
+type ReminderStage = 1 | 2 | 3 | 4
+
+interface ReminderStageMeta {
+  label: string
+  window: string
+  tone: BadgeTone
+  summary: string
+}
+
+const reminderStageMeta: Record<ReminderStage, ReminderStageMeta> = {
+  1: {
+    label: 'Friendly Due Notice',
+    window: 'Days 1–5',
+    tone: 'success',
+    summary: 'Polite itemized notice with Paybill/Till details and the M-Pesa STK link.',
+  },
+  2: {
+    label: 'Overdue Nudge',
+    window: 'Days 6–10',
+    tone: 'warning',
+    summary: 'Firm reminder of the unpaid balance and the late-penalty policy.',
+  },
+  3: {
+    label: 'Final Demand Notice',
+    window: 'Days 11–15+',
+    tone: 'danger',
+    summary: 'Formal final notice with arrears and penalty breakdown before lease action.',
+  },
+  4: {
+    label: 'Cleared Receipt Confirmation',
+    window: 'Balance settled',
+    tone: 'accent',
+    summary: 'Thank-you confirmation for tenants whose balance is fully cleared.',
+  },
+}
+
+const reminderStages: ReminderStage[] = [1, 2, 3, 4]
+
+function suggestedReminderStage(dayOfMonth: number, balanceDue: number): ReminderStage {
+  if (balanceDue <= 0) {
+    return 4
+  }
+
+  if (dayOfMonth <= 5) {
+    return 1
+  }
+
+  if (dayOfMonth <= 10) {
+    return 2
+  }
+
+  return 3
+}
+
+function settlementChannel(property: Property, unitNumber: string): string {
+  const shortcode = property.accountOrShortcode || 'your shortcode'
+
+  if (property.settlementType === 'till') {
+    return `M-Pesa Till ${shortcode}`
+  }
+
+  if (property.settlementType === 'bank') {
+    return `Bank transfer · ${property.payingBank || 'your bank'} · Account ${shortcode}`
+  }
+
+  return `M-Pesa Paybill ${shortcode} · Account ${unitNumber}`
+}
+
+function reminderMessage(
+  stage: ReminderStage,
+  property: Property,
+  billing: UnitBilling,
+): string {
   const unit = billing.unit
+  const tenant = unit.tenantName ?? 'tenant'
   const payLink = `${window.location.origin}/?pay=${unit.id}`
+  const payInfo = settlementChannel(property, unit.unitNumber)
+  const penalty = Math.round((billing.balanceDue * property.latePenaltyPercent) / 100)
+
+  if (stage === 4) {
+    return [
+      `Hello ${tenant},`,
+      '',
+      `Thank you! Your account for Unit ${unit.unitNumber} at ${property.name} is fully settled.`,
+      billing.lastPayment
+        ? `Last payment received: ${formatKes(billing.lastPayment.amount)} on ${formatDate(billing.lastPayment.date)}.`
+        : 'No balance is outstanding on your account.',
+      '',
+      `For any queries contact ${property.contactPhone || 'the management'}.`,
+    ].join('\n')
+  }
+
+  const heading =
+    stage === 1
+      ? `Rent due notice · ${property.name} · Unit ${unit.unitNumber}`
+      : stage === 2
+        ? `Overdue rent reminder · ${property.name} · Unit ${unit.unitNumber}`
+        : `FINAL DEMAND NOTICE · ${property.name} · Unit ${unit.unitNumber}`
+
   const lines = [
-    `Hello ${unit.tenantName ?? 'tenant'},`,
+    `Hello ${tenant},`,
     '',
-    `Friendly reminder from ${propertyName}: Unit ${unit.unitNumber} has an outstanding balance of ${formatKes(billing.balanceDue)}.`,
+    heading,
     '',
+    `Outstanding balance: ${formatKes(billing.balanceDue)}`,
     'Breakdown:',
     ...billing.lineItems.map((item) => `- ${item.description}: ${formatKes(item.amount)}`),
     ...(billing.totalPaid > 0
       ? [`- Payments received: -${formatKes(billing.totalPaid)}`]
       : []),
-    '',
-    `Pay securely here: ${payLink}`,
   ]
+
+  if (stage === 1) {
+    lines.push(
+      '',
+      'Your rent for this month is now due. Kindly settle at your earliest convenience.',
+      `Pay via ${payInfo}`,
+      `or securely online: ${payLink}`,
+      '',
+      'Thank you for keeping your account current.',
+    )
+  } else if (stage === 2) {
+    lines.push(
+      '',
+      `Our records show the balance above is past due.${
+        property.latePenaltyPercent > 0
+          ? ` A late penalty of ${property.latePenaltyPercent}% applies to overdue balances.`
+          : ''
+      }`,
+      `Pay via ${payInfo}`,
+      `or securely online: ${payLink}`,
+      '',
+      'Please settle to avoid further penalties.',
+    )
+  } else {
+    lines.push(
+      '',
+      'This is a formal FINAL NOTICE before late-penalty charges and lease action.',
+      ...(property.latePenaltyPercent > 0
+        ? [
+            `Accrued late penalty (${property.latePenaltyPercent}%): ${formatKes(penalty)}`,
+            `Total payable now: ${formatKes(billing.balanceDue + penalty)}`,
+          ]
+        : ['No late penalty is currently configured for this building.']),
+      `Pay via ${payInfo}`,
+      `or securely online: ${payLink}`,
+      '',
+      'Settle within 48 hours to avoid escalation.',
+    )
+  }
 
   return lines.join('\n')
 }
@@ -1698,28 +1835,77 @@ function whatsappHref(phone: string | null | undefined, message: string): string
 }
 
 function SendRemindersModal({ onClose }: { onClose: () => void }) {
-  const { activeProperty, activeUnitBillings } = useKodi()
-  const [copied, setCopied] = useState(false)
-  const reminders = activeUnitBillings
-    .filter((billing) => billing.balanceDue > 0)
+  const { activeProperty, activeUnitBillings, logAudit } = useKodi()
+  const today = new Date()
+  const dayOfMonth = today.getDate()
+  const unpaid = activeUnitBillings
+    .filter((billing) => billing.unit.status === 'occupied' && billing.balanceDue > 0)
     .sort((a, b) => b.balanceDue - a.balanceDue)
-  const totalDue = reminders.reduce((sum, billing) => sum + billing.balanceDue, 0)
+  const cleared = activeUnitBillings
+    .filter((billing) => billing.unit.status === 'occupied' && billing.balanceDue <= 0)
+    .sort((a, b) => a.unit.unitNumber.localeCompare(b.unit.unitNumber))
+  const suggested = suggestedReminderStage(dayOfMonth, unpaid[0]?.balanceDue ?? 0)
+  const [stage, setStage] = useState<ReminderStage>(suggested)
+  const [copiedUnitId, setCopiedUnitId] = useState<string | null>(null)
+  const [copiedAll, setCopiedAll] = useState(false)
+  const meta = reminderStageMeta[stage]
+  const stageBillings = stage === 4 ? cleared : unpaid
+  const totalDue = unpaid.reduce((sum, billing) => sum + billing.balanceDue, 0)
+  const stageTotal = stageBillings.reduce(
+    (sum, billing) => sum + billing.balanceDue,
+    0,
+  )
+
+  function countFor(target: ReminderStage): number {
+    return target === 4 ? cleared.length : unpaid.length
+  }
+
+  function logDispatch(billing: UnitBilling, via: 'WhatsApp' | 'copy') {
+    logAudit({
+      buildingId: activeProperty.id,
+      unitId: billing.unit.id,
+      unitCode: billing.unit.unitNumber,
+      actionType: 'sms_batch',
+      summary: `Stage ${stage} ${meta.label} ${
+        via === 'WhatsApp' ? 'sent' : 'copied'
+      } · Unit ${billing.unit.unitNumber} · ${billing.unit.tenantName ?? 'Tenant'} · ${formatKes(
+        billing.balanceDue,
+      )} ${stage === 4 ? 'settled' : 'outstanding'}.`,
+    })
+  }
+
+  function handleCopy(billing: UnitBilling) {
+    void copyText(reminderMessage(stage, activeProperty, billing)).then(() => {
+      setCopiedUnitId(billing.unit.id)
+      window.setTimeout(() => setCopiedUnitId(null), 2000)
+      logDispatch(billing, 'copy')
+    })
+  }
 
   function handleCopyAll() {
-    const text = reminders
-      .map((billing) => reminderMessage(activeProperty.name, billing))
+    const text = stageBillings
+      .map((billing) => reminderMessage(stage, activeProperty, billing))
       .join('\n\n---\n\n')
 
     void copyText(text).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
+      setCopiedAll(true)
+      window.setTimeout(() => setCopiedAll(false), 2000)
+      logAudit({
+        buildingId: activeProperty.id,
+        actionType: 'sms_batch',
+        summary: `Stage ${stage} ${meta.label} batch copied · ${
+          stageBillings.length
+        } ${stageBillings.length === 1 ? 'tenant' : 'tenants'} · ${formatKes(
+          stageTotal,
+        )} ${stage === 4 ? 'settled' : 'outstanding'}.`,
+      })
     })
   }
 
   return (
     <ModalShell
       titleId="send-reminders-title"
-      kicker={`${activeProperty.name} · arrears follow-up`}
+      kicker={`${activeProperty.name} · 4-stage arrears ladder`}
       title="Send Payment Reminders"
       icon={Bell}
       onClose={onClose}
@@ -1728,34 +1914,82 @@ function SendRemindersModal({ onClose }: { onClose: () => void }) {
       <div className="mt-md space-y-md">
         <div className="flex flex-wrap items-center justify-between gap-sm">
           <p className="text-body text-text-muted">
-            {reminders.length} {reminders.length === 1 ? 'unit has' : 'units have'} an
-            outstanding balance · {formatKes(totalDue)} total.
+            {unpaid.length} {unpaid.length === 1 ? 'unit has' : 'units have'} an
+            outstanding balance · {formatKes(totalDue)} total · {cleared.length} cleared.
           </p>
           <Button
             variant="secondary"
             onClick={handleCopyAll}
-            disabled={reminders.length === 0}
+            disabled={stageBillings.length === 0}
           >
-            {copied ? (
+            {copiedAll ? (
               <Check className="size-4" aria-hidden="true" />
             ) : (
               <Copy className="size-4" aria-hidden="true" />
             )}
-            {copied ? 'Copied All Messages' : 'Copy All Reminder Messages'}
+            {copiedAll ? 'Copied Stage Messages' : 'Copy All Stage Messages'}
           </Button>
         </div>
 
-        {reminders.length === 0 ? (
+        <p className="rounded-md border border-accent/40 bg-accent-soft px-sm py-xs text-caption text-accent-text">
+          Today is {formatDate(today.toISOString())} · day {dayOfMonth} of the month.
+          Suggested stage:{' '}
+          <span className="font-semibold">
+            Stage {suggested} · {reminderStageMeta[suggested].label}
+          </span>{' '}
+          from the current day and unit balances.
+        </p>
+
+        <div className="flex flex-wrap gap-xs" role="tablist" aria-label="Reminder stage">
+          {reminderStages.map((option) => {
+            const optionMeta = reminderStageMeta[option]
+            const isActive = stage === option
+
+            return (
+              <button
+                key={option}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setStage(option)}
+                className={`focus-ring rounded-full border px-sm py-xs text-caption ${
+                  isActive
+                    ? 'border-transparent bg-primary text-primary-contrast'
+                    : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
+                }`}
+              >
+                Stage {option} · {optionMeta.label} · {countFor(option)}
+                <span className="block text-[10px] font-normal opacity-70">
+                  {optionMeta.window}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-sm">
+          <p className="text-caption text-text-muted">{meta.summary}</p>
+          <StatusBadge tone={meta.tone}>
+            Stage {stage} · {meta.window}
+          </StatusBadge>
+        </div>
+
+        {stageBillings.length === 0 ? (
           <p className="rounded-md border border-border bg-background p-md text-caption text-text-muted">
-            No outstanding balances in this building. Nothing to remind.
+            {stage === 4
+              ? 'No cleared tenants to thank yet.'
+              : 'No outstanding balances in this building. Nothing to remind.'}
           </p>
         ) : (
-          <ul className="max-h-[28rem] space-y-sm overflow-y-auto pr-xs">
-            {reminders.map((billing) => {
-              const message = reminderMessage(activeProperty.name, billing)
+          <ul className="max-h-[26rem] space-y-sm overflow-y-auto pr-xs">
+            {stageBillings.map((billing) => {
+              const message = reminderMessage(stage, activeProperty, billing)
               const phone =
                 billing.unit.tenantPhone ?? billing.unit.secondaryPhones[0] ?? ''
               const href = whatsappHref(phone, message)
+              const penalty = Math.round(
+                (billing.balanceDue * activeProperty.latePenaltyPercent) / 100,
+              )
 
               return (
                 <li
@@ -1763,7 +1997,7 @@ function SendRemindersModal({ onClose }: { onClose: () => void }) {
                   className="rounded-md border border-border bg-background p-sm"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-sm">
-                    <div>
+                    <div className="min-w-0">
                       <p className="text-label text-text">
                         Unit {billing.unit.unitNumber} ·{' '}
                         {billing.unit.tenantName ?? 'Tenant'}
@@ -1773,47 +2007,73 @@ function SendRemindersModal({ onClose }: { onClose: () => void }) {
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-xs">
-                      <span className="text-amount text-danger">
+                      <span
+                        className={`text-amount ${
+                          billing.balanceDue > 0 ? 'text-danger' : 'text-success'
+                        }`}
+                      >
                         {formatKes(billing.balanceDue)}
                       </span>
+                      {stage === 3 && activeProperty.latePenaltyPercent > 0 ? (
+                        <StatusBadge tone="danger">+{formatKes(penalty)} penalty</StatusBadge>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(billing)}
+                        className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+                      >
+                        {copiedUnitId === billing.unit.id ? (
+                          <Check className="size-3" aria-hidden="true" />
+                        ) : (
+                          <Copy className="size-3" aria-hidden="true" />
+                        )}
+                        {copiedUnitId === billing.unit.id ? 'Copied' : 'Copy'}
+                      </button>
                       {href ? (
                         <a
                           href={href}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={() => logDispatch(billing, 'WhatsApp')}
                           className="focus-ring inline-flex items-center gap-xs rounded-full border border-success/40 bg-success/10 px-sm py-xs text-caption text-success hover:border-success"
                         >
                           <Send className="size-3" aria-hidden="true" />
-                          Send via WhatsApp
+                          WhatsApp
                         </a>
                       ) : (
                         <span className="rounded-full border border-border bg-surface-subtle px-sm py-xs text-caption text-text-muted">
-                          Add a valid phone to send
+                          Add a valid phone
                         </span>
                       )}
                     </div>
                   </div>
-                  <ul className="mt-sm space-y-xs border-t border-border pt-xs text-caption text-text-muted">
-                    {billing.lineItems.map((item) => (
-                      <li
-                        key={item.id}
-                        className="flex items-center justify-between gap-sm"
-                      >
-                        <span>{item.description}</span>
-                        <span className="font-mono tabular-nums text-text">
-                          {formatKes(item.amount)}
+
+                  {stage === 3 ? (
+                    <div className="mt-sm grid gap-xs rounded-sm border border-danger/30 bg-danger/5 p-sm text-caption text-danger sm:grid-cols-3">
+                      <span>
+                        Arrears: <span className="font-mono">{formatKes(billing.balanceDue)}</span>
+                      </span>
+                      <span>
+                        Penalty ({activeProperty.latePenaltyPercent}%):{' '}
+                        <span className="font-mono">{formatKes(penalty)}</span>
+                      </span>
+                      <span>
+                        Total:{' '}
+                        <span className="font-mono font-semibold">
+                          {formatKes(billing.balanceDue + penalty)}
                         </span>
-                      </li>
-                    ))}
-                    {billing.totalPaid > 0 ? (
-                      <li className="flex items-center justify-between gap-sm">
-                        <span>Payments received</span>
-                        <span className="font-mono tabular-nums text-success">
-                          -{formatKes(billing.totalPaid)}
-                        </span>
-                      </li>
-                    ) : null}
-                  </ul>
+                      </span>
+                    </div>
+                  ) : null}
+
+                  <details className="mt-sm border-t border-border pt-xs">
+                    <summary className="cursor-pointer text-caption text-text-muted">
+                      Message preview
+                    </summary>
+                    <pre className="mt-xs max-h-40 overflow-y-auto whitespace-pre-wrap rounded-sm bg-surface p-sm font-sans text-caption text-text-muted">
+                      {message}
+                    </pre>
+                  </details>
                 </li>
               )
             })}
@@ -1821,6 +2081,173 @@ function SendRemindersModal({ onClose }: { onClose: () => void }) {
         )}
       </div>
     </ModalShell>
+  )
+}
+
+interface SmartAlert {
+  id: string
+  tone: BadgeTone
+  icon: LucideIcon
+  title: string
+  detail: string
+  actionLabel?: string
+  onAction?: () => void
+}
+
+const smartAlertToneClasses: Record<BadgeTone, string> = {
+  success: 'border-success/30 bg-success/5 text-success',
+  warning: 'border-warning/40 bg-warning/5 text-warning',
+  danger: 'border-danger/30 bg-danger/5 text-danger',
+  accent: 'border-accent/40 bg-accent-soft text-accent-text',
+  neutral: 'border-border bg-surface-subtle text-text-muted',
+}
+
+function deadlineCountdown(daysLeft: number): string {
+  if (daysLeft === 0) {
+    return 'today'
+  }
+
+  return `in ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'}`
+}
+
+function ComplianceAlertStrip({
+  onOpenKra,
+  onOpenRepairs,
+  onReviewKyc,
+}: {
+  onOpenKra: () => void
+  onOpenRepairs: () => void
+  onReviewKyc: () => void
+}) {
+  const { activeProperty, maintenanceTickets } = useKodi()
+  const [dismissed, setDismissed] = useState<string[]>([])
+  const now = new Date()
+  const deadlines = kraDeadlineSnapshot(now)
+  const missingKyc = activeProperty.units.filter(
+    (unit) =>
+      unit.status === 'occupied' && (!unit.nationalId.trim() || !unit.tenantPhone?.trim()),
+  )
+  const staleRepairs = maintenanceTickets.filter((ticket) => {
+    if (ticket.buildingId !== activeProperty.id || ticket.status === 'resolved') {
+      return false
+    }
+
+    const createdAt = new Date(ticket.createdAt).getTime()
+    return Number.isFinite(createdAt) && now.getTime() - createdAt > 48 * 60 * 60 * 1000
+  })
+
+  const alerts: SmartAlert[] = [
+    {
+      id: 'kra-mri',
+      tone: deadlines.mri.daysLeft <= 3 ? 'danger' : 'warning',
+      icon: CalendarDays,
+      title: `7.5% MRI return & payment due ${deadlineCountdown(
+        deadlines.mri.daysLeft,
+      )} (${formatDate(deadlines.mri.dueDate.toISOString())})`,
+      detail: 'File and pay via KRA iTax / eRITS on or before the 20th.',
+      actionLabel: 'Open KRA Center',
+      onAction: onOpenKra,
+    },
+    {
+      id: 'kra-levy',
+      tone: deadlines.levy.daysLeft <= 3 ? 'danger' : 'accent',
+      icon: Landmark,
+      title: `1.5% Housing Levy due ${deadlineCountdown(
+        deadlines.levy.daysLeft,
+      )} (${formatDate(deadlines.levy.dueDate.toISOString())})`,
+      detail: 'Remit by the 9th working day of the following month.',
+      actionLabel: 'Open KRA Center',
+      onAction: onOpenKra,
+    },
+  ]
+
+  if (missingKyc.length > 0) {
+    alerts.push({
+      id: 'kyc',
+      tone: 'danger',
+      icon: ShieldAlert,
+      title: `${missingKyc.length} occupied ${
+        missingKyc.length === 1 ? 'unit is' : 'units are'
+      } missing KYC details`,
+      detail: `National ID or phone missing: ${missingKyc
+        .slice(0, 4)
+        .map((unit) => unit.unitNumber)
+        .join(', ')}${missingKyc.length > 4 ? '…' : ''}`,
+      actionLabel: 'Review occupied units',
+      onAction: onReviewKyc,
+    })
+  }
+
+  if (staleRepairs.length > 0) {
+    alerts.push({
+      id: 'repairs',
+      tone: 'warning',
+      icon: Wrench,
+      title: `${staleRepairs.length} repair ${
+        staleRepairs.length === 1 ? 'ticket has' : 'tickets have'
+      } been open for over 48 hours`,
+      detail: 'Unresolved maintenance older than two days.',
+      actionLabel: 'Open Repairs',
+      onAction: onOpenRepairs,
+    })
+  }
+
+  const visible = alerts.filter((alert) => !dismissed.includes(alert.id))
+
+  if (visible.length === 0) {
+    return null
+  }
+
+  return (
+    <section
+      aria-label="Compliance and tenancy alerts"
+      className="mt-lg rounded-lg border border-border bg-surface p-md shadow-card"
+    >
+      <div className="flex items-center justify-between gap-sm">
+        <p className="text-caption uppercase tracking-wide text-text-muted">
+          Compliance & tenancy alerts
+        </p>
+        <StatusBadge tone="neutral">{visible.length} active</StatusBadge>
+      </div>
+      <ul className="mt-sm grid gap-sm md:grid-cols-2">
+        {visible.map((alert) => {
+          const Icon = alert.icon
+          const action = alert.onAction
+          const actionLabel = alert.actionLabel
+
+          return (
+            <li
+              key={alert.id}
+              className={`flex items-start gap-sm rounded-md border p-sm ${smartAlertToneClasses[alert.tone]}`}
+            >
+              <Icon className="mt-xs size-4 shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="text-label">{alert.title}</p>
+                <p className="text-caption font-normal opacity-80">{alert.detail}</p>
+                {actionLabel && action ? (
+                  <button
+                    type="button"
+                    onClick={action}
+                    className="focus-ring mt-xs inline-flex items-center gap-xs rounded-full border border-current px-sm py-xs text-caption hover:bg-surface/60"
+                  >
+                    {actionLabel}
+                    <ArrowUpRight className="size-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDismissed((current) => [...current, alert.id])}
+                aria-label={`Dismiss ${alert.title}`}
+                className="focus-ring shrink-0 rounded-sm p-xs opacity-70 hover:opacity-100"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
   )
 }
 
@@ -2528,6 +2955,7 @@ export function LandlordDashboard() {
   const [smsReconcilerOpen, setSmsReconcilerOpen] = useState(false)
   const [setupWizardOpen, setSetupWizardOpen] = useState(false)
   const [remindersOpen, setRemindersOpen] = useState(false)
+  const [kraTaxOpen, setKraTaxOpen] = useState(false)
   const [repairsOpen, setRepairsOpen] = useState(false)
   const [rapidMeterOpen, setRapidMeterOpen] = useState(false)
   const [auditOpen, setAuditOpen] = useState(false)
@@ -2836,6 +3264,14 @@ export function LandlordDashboard() {
             </button>
             <button
               type="button"
+              onClick={() => setKraTaxOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-success/40 bg-success/5 px-sm py-xs text-caption text-success hover:border-success hover:bg-success/10"
+            >
+              <Landmark className="size-3" aria-hidden="true" />
+              KRA Tax & Levy
+            </button>
+            <button
+              type="button"
               onClick={() => setRepairsOpen(true)}
               className="focus-ring inline-flex items-center gap-xs rounded-full border border-warning/40 bg-warning/5 px-sm py-xs text-caption text-warning hover:border-warning hover:bg-warning/10"
             >
@@ -2897,6 +3333,28 @@ export function LandlordDashboard() {
                     <p className="px-sm py-xs text-caption uppercase tracking-wide text-text-muted">
                       {activeProperty.name} · owner report
                     </p>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setExportMenuOpen(false)
+                        setKraTaxOpen(true)
+                      }}
+                      className="focus-ring flex w-full items-start gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle"
+                    >
+                      <Landmark
+                        className="mt-xs size-4 shrink-0 text-success"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-label text-text">
+                          KRA Tax & Levy Schedule
+                        </span>
+                        <span className="block text-caption font-normal text-text-muted">
+                          7.5% MRI, 1.5% Housing Levy, CSV & PDF
+                        </span>
+                      </span>
+                    </button>
                     <button
                       type="button"
                       role="menuitem"
@@ -3113,6 +3571,12 @@ export function LandlordDashboard() {
       </motion.section>
 
       <ArrearsBreakdownCard onInspectUnit={setSelectedUnitId} />
+
+      <ComplianceAlertStrip
+        onOpenKra={() => setKraTaxOpen(true)}
+        onOpenRepairs={() => setRepairsOpen(true)}
+        onReviewKyc={() => setFilter('occupied')}
+      />
 
       <motion.section
         variants={fading}
@@ -3567,6 +4031,9 @@ export function LandlordDashboard() {
             key="send-reminders-modal"
             onClose={() => setRemindersOpen(false)}
           />
+        ) : null}
+        {kraTaxOpen ? (
+          <KraTaxReportModal key="kra-tax-modal" onClose={() => setKraTaxOpen(false)} />
         ) : null}
         {repairsOpen ? (
           <RepairsDrawer key="repairs-drawer" onClose={() => setRepairsOpen(false)} />
