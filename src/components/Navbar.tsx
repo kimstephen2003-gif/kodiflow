@@ -273,7 +273,7 @@ export function Navbar() {
             />
           </div>
 
-          {caretakerLocked ? null : (
+          {activePage === 'showcase' && !caretakerLocked ? (
             <Pulse className="hidden shrink-0 md:inline-flex">
               <MagneticButton>
                 <Button
