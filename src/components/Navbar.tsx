@@ -292,7 +292,7 @@ export function Navbar() {
                 </Button>
               </MagneticButton>
             </Pulse>
-          )}
+          ) : null}
 
           {user ? (
             <button
