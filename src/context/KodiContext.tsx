@@ -91,6 +91,7 @@ export interface KodiContextValue {
   caretakerStaff: CaretakerStaff[]
   addCaretakerStaff: (input: AddCaretakerStaffInput) => CaretakerStaff
   setCaretakerStaffActive: (staffId: string, isActive: boolean) => void
+  resetCaretakerPin: (staffId: string, newPin: string) => Promise<void>
   caretakerSession: CaretakerSession | null
   startCaretakerSession: (staffId: string | null, pin: string) => Promise<boolean>
   endCaretakerSession: () => void
@@ -2325,23 +2326,37 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       if (supabase && user) {
         const client = supabase
-        const userId = user.id
 
         void (async () => {
-          const { error } = await client.from('caretaker_staff').insert({
-            id: staff.id,
-            user_id: userId,
-            property_id: staff.buildingId,
-            full_name: staff.fullName,
-            phone: staff.phone ?? null,
-            access_pin: accessPin,
-            is_active: staff.isActive,
-            created_at: staff.createdAt,
+          // The PIN is bcrypt-hashed inside the database function; it is
+          // never written to the caretaker_staff row from the client.
+          const { data, error } = await client.rpc('upsert_caretaker_staff_hashed', {
+            p_building_id: staff.buildingId,
+            p_full_name: staff.fullName,
+            p_phone: staff.phone ?? null,
+            p_pin: accessPin,
           })
 
-          if (error && !isMissingTableError(error.message)) {
+          if (error) {
             setCaretakerStaff((current) => current.filter((entry) => entry.id !== staff.id))
             setSyncError(`Caretaker could not be saved: ${error.message}`)
+            return
+          }
+
+          // The server owns the caretaker row id: reconcile the optimistic
+          // entry so later PIN resets target the saved staff record.
+          const savedRow = (Array.isArray(data) ? data[0] : data) as
+            | Record<string, unknown>
+            | null
+          const savedId =
+            savedRow && typeof savedRow.id === 'string' ? savedRow.id : null
+
+          if (savedId && savedId !== staff.id) {
+            setCaretakerStaff((current) =>
+              current.map((entry) =>
+                entry.id === staff.id ? { ...entry, id: savedId } : entry,
+              ),
+            )
           }
         })()
       }
@@ -2400,6 +2415,46 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       })
     },
     [caretakerSession?.staffId, caretakerStaff, logAudit, user],
+  )
+
+  const resetCaretakerPin = useCallback(
+    async (staffId: string, newPin: string) => {
+      const normalized = normalizePin(newPin)
+
+      if (!normalized) {
+        throw new Error('The caretaker PIN must be exactly 4 digits.')
+      }
+
+      const target = caretakerStaff.find((entry) => entry.id === staffId)
+
+      if (!target) {
+        throw new Error('Caretaker not found in this building.')
+      }
+
+      if (!supabase) {
+        throw new Error('Cloud sync is not configured. Add Supabase environment variables.')
+      }
+
+      if (!user) {
+        throw new Error('Sign in to your owner account before resetting a caretaker PIN.')
+      }
+
+      const { error } = await supabase.rpc('reset_caretaker_pin', {
+        p_staff_id: staffId,
+        p_new_pin: normalized,
+      })
+
+      if (error) {
+        throw new Error(error.message)
+      }
+
+      logAudit({
+        buildingId: target.buildingId,
+        actionType: 'caretaker',
+        summary: `Caretaker ${target.fullName} PIN reset. Share the new PIN privately.`,
+      })
+    },
+    [caretakerStaff, logAudit, user],
   )
 
   const startCaretakerSession = useCallback(
@@ -2947,12 +3002,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       }
 
       if (supabase) {
-        const { error } = await supabase
-          .from('tenant_accounts')
-          .delete()
-          .eq('phone', normalized)
+        const { error } = await supabase.rpc('admin_reset_tenant_account', {
+          p_phone: normalized,
+        })
 
-        if (error && !isMissingTableError(error.message)) {
+        if (error) {
           throw new Error(error.message)
         }
       }
@@ -4961,6 +5015,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     caretakerStaff,
     addCaretakerStaff,
     setCaretakerStaffActive,
+    resetCaretakerPin,
     caretakerSession,
     startCaretakerSession,
     endCaretakerSession,

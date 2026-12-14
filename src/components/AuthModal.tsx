@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { Button } from './Button'
 import { useKodi } from '../context/KodiContext'
-import { isSupabaseConfigured } from '../lib/supabase'
+import { isSupabaseConfigured, supabase } from '../lib/supabase'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -51,6 +51,23 @@ export function AuthModal() {
   const [formError, setFormError] = useState('')
   const [info, setInfo] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [forgotBusy, setForgotBusy] = useState(false)
+  const [recoveryOpen, setRecoveryOpen] = useState(() => {
+    if (typeof window === 'undefined' || !supabase) {
+      return false
+    }
+
+    const searchParams = new URLSearchParams(window.location.search)
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+    return (
+      searchParams.get('type') === 'recovery' || hashParams.get('type') === 'recovery'
+    )
+  })
+  const [recoveryPassword, setRecoveryPassword] = useState('')
+  const [recoveryConfirm, setRecoveryConfirm] = useState('')
+  const [recoveryError, setRecoveryError] = useState('')
+  const [recoveryBusy, setRecoveryBusy] = useState(false)
+  const [recoveryDone, setRecoveryDone] = useState(false)
 
   useEffect(() => {
     if (!isAuthModalOpen) {
@@ -76,6 +93,110 @@ export function AuthModal() {
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [isAuthModalOpen, closeAuthModal])
+
+  // Supabase sends landlords back from the reset email with a recovery token:
+  // either the PASSWORD_RECOVERY auth event or ?type=recovery (tokens often
+  // arrive in the URL hash). Both open the "Set New Landlord Password" dialog.
+  useEffect(() => {
+    if (!supabase) {
+      return
+    }
+
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setRecoveryOpen(true)
+        setRecoveryDone(false)
+        setRecoveryError('')
+        setRecoveryPassword('')
+        setRecoveryConfirm('')
+      }
+    })
+
+    return () => data.subscription.unsubscribe()
+  }, [])
+
+  async function handleForgotPassword() {
+    setFormError('')
+    setInfo('')
+    const trimmedEmail = email.trim()
+
+    if (!trimmedEmail || !EMAIL_PATTERN.test(trimmedEmail)) {
+      setFieldErrors((current) => ({
+        ...current,
+        email: 'Enter the email address on your owner account first.',
+      }))
+      return
+    }
+
+    if (!supabase) {
+      setFormError('Cloud sign-in is not configured. Add Supabase environment variables.')
+      return
+    }
+
+    setForgotBusy(true)
+
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo: window.location.origin,
+      })
+
+      if (error) {
+        throw error
+      }
+
+      setInfo('Password reset link sent. Check your inbox (and spam folder).')
+    } catch (error) {
+      setFormError(
+        error instanceof Error ? error.message : 'Could not send the reset link. Try again.',
+      )
+    } finally {
+      setForgotBusy(false)
+    }
+  }
+
+  async function handleRecoverySubmit(event: FormEvent) {
+    event.preventDefault()
+    setRecoveryError('')
+
+    if (!supabase) {
+      setRecoveryError('Cloud sign-in is not configured. Add Supabase environment variables.')
+      return
+    }
+
+    if (recoveryPassword.length < 6) {
+      setRecoveryError('Your new password must be at least 6 characters.')
+      return
+    }
+
+    if (recoveryPassword !== recoveryConfirm) {
+      setRecoveryError('The two password entries do not match.')
+      return
+    }
+
+    setRecoveryBusy(true)
+
+    try {
+      const { error } = await supabase.auth.updateUser({ password: recoveryPassword })
+
+      if (error) {
+        throw error
+      }
+
+      setRecoveryDone(true)
+      setRecoveryPassword('')
+      setRecoveryConfirm('')
+
+      const url = new URL(window.location.href)
+      url.searchParams.delete('type')
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+    } catch (error) {
+      setRecoveryError(
+        error instanceof Error ? error.message : 'Could not update the password. Try again.',
+      )
+    } finally {
+      setRecoveryBusy(false)
+    }
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -136,8 +257,9 @@ export function AuthModal() {
   }
 
   return (
-    <AnimatePresence>
-      {isAuthModalOpen ? (
+    <>
+      <AnimatePresence>
+        {isAuthModalOpen ? (
         <motion.div
           key="auth-modal"
           initial={{ opacity: 0 }}
@@ -368,6 +490,21 @@ export function AuthModal() {
                 ) : null}
               </div>
 
+              {authMode === 'signin' ? (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleForgotPassword()
+                    }}
+                    disabled={forgotBusy}
+                    className="focus-ring rounded-sm text-caption font-semibold text-accent hover:text-accent-hover disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+                  >
+                    {forgotBusy ? 'Sending reset link…' : 'Forgot password?'}
+                  </button>
+                </div>
+              ) : null}
+
               {formError ? (
                 <motion.p
                   initial={{ opacity: 0, y: -4 }}
@@ -424,6 +561,144 @@ export function AuthModal() {
           </motion.div>
         </motion.div>
       ) : null}
-    </AnimatePresence>
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {recoveryOpen ? (
+          <motion.div
+            key="password-recovery-modal"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="fixed inset-0 z-[85] flex items-center justify-center bg-text/40 p-md"
+          >
+            <button
+              type="button"
+              aria-label="Close password recovery"
+              onClick={() => setRecoveryOpen(false)}
+              className="absolute inset-0"
+            />
+
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="password-recovery-title"
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+              className="pulse-box relative w-full max-w-copy rounded-lg border border-border bg-surface p-lg shadow-elevated"
+            >
+              <div className="flex items-start justify-between gap-sm border-b border-border pb-md">
+                <div className="flex items-center gap-sm">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent-text">
+                    <LockKeyhole className="size-5" aria-hidden="true" />
+                  </span>
+                  <div>
+                    <p className="text-caption uppercase tracking-wide text-accent">
+                      Account recovery
+                    </p>
+                    <h2 id="password-recovery-title" className="mt-xs text-section text-primary">
+                      Set New Landlord Password
+                    </h2>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRecoveryOpen(false)}
+                  aria-label="Close password recovery"
+                  className="focus-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-background hover:text-text"
+                >
+                  <X className="size-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              {recoveryDone ? (
+                <div className="mt-md space-y-md">
+                  <p
+                    role="status"
+                    className="rounded-sm border border-success/30 bg-success/10 p-sm text-caption text-success"
+                  >
+                    Password updated. Use your new password the next time you sign in.
+                  </p>
+                  <div className="flex justify-end">
+                    <Button onClick={() => setRecoveryOpen(false)}>Done</Button>
+                  </div>
+                </div>
+              ) : (
+                <form
+                  onSubmit={(event) => {
+                    void handleRecoverySubmit(event)
+                  }}
+                  className="mt-md space-y-md"
+                >
+                  <div>
+                    <label htmlFor="recovery-password" className="text-label text-text">
+                      New Password
+                    </label>
+                    <input
+                      id="recovery-password"
+                      type="password"
+                      value={recoveryPassword}
+                      onChange={(event) => {
+                        setRecoveryPassword(event.target.value)
+                        setRecoveryError('')
+                      }}
+                      autoComplete="new-password"
+                      maxLength={128}
+                      placeholder="At least 6 characters"
+                      autoFocus
+                      className={inputClass(false)}
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="recovery-confirm" className="text-label text-text">
+                      Confirm Password
+                    </label>
+                    <input
+                      id="recovery-confirm"
+                      type="password"
+                      value={recoveryConfirm}
+                      onChange={(event) => {
+                        setRecoveryConfirm(event.target.value)
+                        setRecoveryError('')
+                      }}
+                      autoComplete="new-password"
+                      maxLength={128}
+                      placeholder="Repeat it exactly"
+                      className={inputClass(false)}
+                    />
+                  </div>
+
+                  {recoveryError ? (
+                    <p
+                      role="alert"
+                      className="rounded-sm border border-danger/30 bg-danger/10 p-sm text-caption text-danger"
+                    >
+                      {recoveryError}
+                    </p>
+                  ) : null}
+
+                  <Button
+                    type="submit"
+                    disabled={recoveryBusy}
+                    className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+                  >
+                    {recoveryBusy ? (
+                      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <LockKeyhole className="size-4" aria-hidden="true" />
+                    )}
+                    {recoveryBusy ? 'Updating password…' : 'Update Password'}
+                  </Button>
+                </form>
+              )}
+            </motion.div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </>
   )
 }

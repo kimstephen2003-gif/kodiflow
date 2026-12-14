@@ -823,6 +823,13 @@ function TenantAuthCard({
   const [confirmSecret, setConfirmSecret] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [resetOpen, setResetOpen] = useState(false)
+  const [resetPhone, setResetPhone] = useState(initialPhone)
+  const [resetUnitCode, setResetUnitCode] = useState('')
+  const [resetIdProof, setResetIdProof] = useState('')
+  const [resetSecret, setResetSecret] = useState('')
+  const [resetError, setResetError] = useState('')
+  const [resetBusy, setResetBusy] = useState(false)
   const tabs: { value: TenantAuthTab; label: string; icon: LucideIcon }[] = [
     { value: 'signin', label: 'Sign In', icon: KeyRound },
     { value: 'signup', label: 'Create Account', icon: UserPlus },
@@ -834,6 +841,11 @@ function TenantAuthCard({
     setError('')
     setSecret('')
     setConfirmSecret('')
+    setResetOpen(false)
+    setResetError('')
+    setResetSecret('')
+    setResetIdProof('')
+    setResetUnitCode('')
   }
 
   async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
@@ -899,6 +911,81 @@ function TenantAuthCard({
     }
   }
 
+  async function handleResetSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setResetError('')
+    const normalized = normalizeKenyanPhone(resetPhone)
+
+    if (!normalized || !isValidKenyanPhone(normalized)) {
+      setResetError('Enter the phone number registered on your tenancy: 07…, 01…, or +254…')
+      return
+    }
+
+    const unitCodeValue = sanitizeText(resetUnitCode.toUpperCase(), 20)
+
+    if (!unitCodeValue) {
+      setResetError('Enter your unit code, e.g. A2.')
+      return
+    }
+
+    const idProof = resetIdProof.replace(/\D/g, '')
+
+    if (idProof.length < 4) {
+      setResetError('Enter your National ID number, or at least its last 4 digits.')
+      return
+    }
+
+    if (resetSecret.length < 4) {
+      setResetError('Your new PIN or password must be at least 4 characters.')
+      return
+    }
+
+    if (!supabase) {
+      setResetError('Cloud sign-in is not configured. Add Supabase environment variables.')
+      return
+    }
+
+    const rateKey = `tenant-reset:${normalized}`
+    const limit = checkRateLimit(rateKey, 5, 60_000)
+
+    if (!limit.allowed) {
+      setResetError(rateLimitMessage(limit))
+      return
+    }
+
+    setResetBusy(true)
+
+    try {
+      const { data, error: rpcError } = await supabase.rpc('reset_tenant_account_with_id', {
+        p_phone: normalized,
+        p_unit_code: unitCodeValue,
+        p_id_proof: idProof,
+        p_new_secret: resetSecret,
+      })
+
+      if (rpcError) {
+        setResetError(rpcError.message)
+        return
+      }
+
+      const nextSecret = resetSecret
+      clearRateLimit(rateKey)
+      setResetOpen(false)
+      setResetSecret('')
+      setResetIdProof('')
+      setResetUnitCode('')
+      onSignedIn(sessionFromRpc(normalized, data), nextSecret)
+    } catch (resetFailure) {
+      setResetError(
+        resetFailure instanceof Error
+          ? resetFailure.message
+          : 'Could not reset your access. Try again.',
+      )
+    } finally {
+      setResetBusy(false)
+    }
+  }
+
   return (
     <section className="rounded-lg border border-border bg-surface p-lg shadow-card">
       <div className="flex items-center gap-sm">
@@ -958,101 +1045,238 @@ function TenantAuthCard({
       ) : (
         <form
           onSubmit={(event) => {
-            void handleAuthSubmit(event)
+            if (tab === 'signin' && resetOpen) {
+              void handleResetSubmit(event)
+            } else {
+              void handleAuthSubmit(event)
+            }
           }}
           className="mt-md space-y-md"
         >
-          <div>
-            <label htmlFor="tenant-account-phone" className="text-caption text-text-muted">
-              Phone Number
-            </label>
-            <input
-              id="tenant-account-phone"
-              value={phone}
-              onChange={(event) => {
-                setPhone(sanitizePhoneInput(event.target.value))
-                setError('')
-              }}
-              inputMode="tel"
-              autoComplete="tel"
-              placeholder="0712 345 678"
-              autoFocus
-              className={`${inputClass(Boolean(error))} mt-xs`}
-            />
-            <p className="mt-xs text-caption font-normal text-text-muted">
-              Accepted formats: 07…, 01…, or +254…
-            </p>
-          </div>
+          {tab === 'signin' && resetOpen ? (
+            <>
+              <div>
+                <label htmlFor="tenant-reset-phone" className="text-caption text-text-muted">
+                  Registered Phone Number
+                </label>
+                <input
+                  id="tenant-reset-phone"
+                  value={resetPhone}
+                  onChange={(event) => {
+                    setResetPhone(sanitizePhoneInput(event.target.value))
+                    setResetError('')
+                  }}
+                  inputMode="tel"
+                  autoComplete="tel"
+                  placeholder="0712 345 678"
+                  autoFocus
+                  className={`${inputClass(Boolean(resetError))} mt-xs`}
+                />
+              </div>
 
-          <div>
-            <label htmlFor="tenant-account-secret" className="text-caption text-text-muted">
-              {tab === 'signup' ? 'Create PIN / Password' : 'PIN / Password'}
-            </label>
-            <input
-              id="tenant-account-secret"
-              type="password"
-              value={secret}
-              onChange={(event) => {
-                setSecret(event.target.value)
-                setError('')
-              }}
-              autoComplete={tab === 'signup' ? 'new-password' : 'current-password'}
-              maxLength={128}
-              placeholder="At least 4 characters"
-              className={`${inputClass(Boolean(error))} mt-xs`}
-            />
-          </div>
+              <div>
+                <label htmlFor="tenant-reset-unit" className="text-caption text-text-muted">
+                  Unit Code
+                </label>
+                <input
+                  id="tenant-reset-unit"
+                  value={resetUnitCode}
+                  onChange={(event) => {
+                    setResetUnitCode(event.target.value.toUpperCase())
+                    setResetError('')
+                  }}
+                  placeholder="e.g. A2"
+                  maxLength={20}
+                  className={`${inputClass(Boolean(resetError))} mt-xs font-mono uppercase`}
+                />
+              </div>
 
-          {tab === 'signup' ? (
-            <div>
-              <label htmlFor="tenant-account-confirm" className="text-caption text-text-muted">
-                Confirm PIN / Password
-              </label>
-              <input
-                id="tenant-account-confirm"
-                type="password"
-                value={confirmSecret}
-                onChange={(event) => {
-                  setConfirmSecret(event.target.value)
-                  setError('')
+              <div>
+                <label htmlFor="tenant-reset-id" className="text-caption text-text-muted">
+                  National ID Number (or last 4 digits)
+                </label>
+                <input
+                  id="tenant-reset-id"
+                  value={resetIdProof}
+                  onChange={(event) => {
+                    setResetIdProof(event.target.value.replace(/\D/g, '').slice(0, 9))
+                    setResetError('')
+                  }}
+                  inputMode="numeric"
+                  placeholder="e.g. 12345678 or 5678"
+                  className={`${inputClass(Boolean(resetError))} mt-xs font-mono tabular-nums`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="tenant-reset-secret" className="text-caption text-text-muted">
+                  New 4+ Character PIN or Password
+                </label>
+                <input
+                  id="tenant-reset-secret"
+                  type="password"
+                  value={resetSecret}
+                  onChange={(event) => {
+                    setResetSecret(event.target.value)
+                    setResetError('')
+                  }}
+                  autoComplete="new-password"
+                  maxLength={128}
+                  placeholder="At least 4 characters"
+                  className={`${inputClass(Boolean(resetError))} mt-xs`}
+                />
+              </div>
+
+              <p className="rounded-sm border border-accent/40 bg-accent-soft px-sm py-xs text-caption font-normal text-accent-text">
+                Didn't provide a National ID at move-in? Ask your caretaker or landlord to
+                reset your portal access.
+              </p>
+
+              {resetError ? (
+                <p
+                  role="alert"
+                  className="rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption font-normal text-danger"
+                >
+                  {resetError}
+                </p>
+              ) : null}
+
+              <Button
+                type="submit"
+                disabled={resetBusy}
+                className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+              >
+                {resetBusy ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <KeyRound className="size-4" aria-hidden="true" />
+                )}
+                {resetBusy ? 'Please wait…' : 'Reset My Access'}
+              </Button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setResetOpen(false)
+                  setResetError('')
                 }}
-                autoComplete="new-password"
-                maxLength={128}
-                placeholder="Repeat it exactly"
-                className={`${inputClass(Boolean(error))} mt-xs`}
-              />
-            </div>
-          ) : null}
+                className="focus-ring inline-flex w-full items-center justify-center gap-xs rounded-sm text-caption text-text-muted hover:text-text"
+              >
+                <ArrowLeft className="size-3" aria-hidden="true" />
+                Back to sign in
+              </button>
+            </>
+          ) : (
+            <>
+              <div>
+                <label htmlFor="tenant-account-phone" className="text-caption text-text-muted">
+                  Phone Number
+                </label>
+                <input
+                  id="tenant-account-phone"
+                  value={phone}
+                  onChange={(event) => {
+                    setPhone(sanitizePhoneInput(event.target.value))
+                    setError('')
+                  }}
+                  inputMode="tel"
+                  autoComplete="tel"
+                  placeholder="0712 345 678"
+                  autoFocus
+                  className={`${inputClass(Boolean(error))} mt-xs`}
+                />
+                <p className="mt-xs text-caption font-normal text-text-muted">
+                  Accepted formats: 07…, 01…, or +254…
+                </p>
+              </div>
 
-          {error ? (
-            <p
-              role="alert"
-              className="rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption font-normal text-danger"
-            >
-              {error}
-            </p>
-          ) : null}
+              <div>
+                <label htmlFor="tenant-account-secret" className="text-caption text-text-muted">
+                  {tab === 'signup' ? 'Create PIN / Password' : 'PIN / Password'}
+                </label>
+                <input
+                  id="tenant-account-secret"
+                  type="password"
+                  value={secret}
+                  onChange={(event) => {
+                    setSecret(event.target.value)
+                    setError('')
+                  }}
+                  autoComplete={tab === 'signup' ? 'new-password' : 'current-password'}
+                  maxLength={128}
+                  placeholder="At least 4 characters"
+                  className={`${inputClass(Boolean(error))} mt-xs`}
+                />
+              </div>
 
-          <Button
-            type="submit"
-            disabled={busy}
-            className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
-          >
-            {busy ? (
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            ) : tab === 'signup' ? (
-              <UserPlus className="size-4" aria-hidden="true" />
-            ) : (
-              <KeyRound className="size-4" aria-hidden="true" />
-            )}
-            {busy ? 'Please wait…' : tab === 'signup' ? 'Create My Account' : 'Sign In'}
-          </Button>
+              {tab === 'signin' ? (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetOpen(true)
+                      setResetPhone(phone || initialPhone)
+                      setResetError('')
+                    }}
+                    className="focus-ring rounded-sm text-caption font-semibold text-accent hover:text-accent-hover"
+                  >
+                    Forgot PIN / Password?
+                  </button>
+                </div>
+              ) : null}
 
-          <p className="text-caption font-normal text-text-muted">
-            {tab === 'signup'
-              ? 'Use the phone number your landlord has on your tenancy (primary or secondary).'
-              : 'Forgot your PIN? Ask your landlord or caretaker to reset your tenant account, then create a new one.'}
-          </p>
+              {tab === 'signup' ? (
+                <div>
+                  <label htmlFor="tenant-account-confirm" className="text-caption text-text-muted">
+                    Confirm PIN / Password
+                  </label>
+                  <input
+                    id="tenant-account-confirm"
+                    type="password"
+                    value={confirmSecret}
+                    onChange={(event) => {
+                      setConfirmSecret(event.target.value)
+                      setError('')
+                    }}
+                    autoComplete="new-password"
+                    maxLength={128}
+                    placeholder="Repeat it exactly"
+                    className={`${inputClass(Boolean(error))} mt-xs`}
+                  />
+                </div>
+              ) : null}
+
+              {error ? (
+                <p
+                  role="alert"
+                  className="rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption font-normal text-danger"
+                >
+                  {error}
+                </p>
+              ) : null}
+
+              <Button
+                type="submit"
+                disabled={busy}
+                className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+              >
+                {busy ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : tab === 'signup' ? (
+                  <UserPlus className="size-4" aria-hidden="true" />
+                ) : (
+                  <KeyRound className="size-4" aria-hidden="true" />
+                )}
+                {busy ? 'Please wait…' : tab === 'signup' ? 'Create My Account' : 'Sign In'}
+              </Button>
+
+              <p className="text-caption font-normal text-text-muted">
+                {tab === 'signup'
+                  ? 'Use the phone number your landlord has on your tenancy (primary or secondary).'
+                  : 'Forgot your PIN? Use "Forgot PIN / Password?" above, or ask your landlord or caretaker to reset your tenant account.'}
+              </p>
+            </>
+          )}
         </form>
       )}
     </section>

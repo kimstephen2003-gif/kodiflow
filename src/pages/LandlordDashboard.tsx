@@ -72,6 +72,7 @@ import { formatDate, formatKes, formatNumber, getInitials } from '../lib/format'
 import { normalizeKenyanPhone, sanitizeAmountInput } from '../lib/validation'
 import { MAINTENANCE_CATEGORY_LABELS } from '../types/kodi'
 import type {
+  CaretakerStaff,
   Expense,
   ExpenseCategory,
   InvoiceStatus,
@@ -1410,12 +1411,18 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
     caretakerStaff,
     addCaretakerStaff,
     setCaretakerStaffActive,
+    resetCaretakerPin,
   } = useKodi()
   const [fullName, setFullName] = useState('')
   const [phone, setPhone] = useState('')
   const [pin, setPin] = useState('')
   const [error, setError] = useState('')
   const [linkCopied, setLinkCopied] = useState(false)
+  const [pinResetStaffId, setPinResetStaffId] = useState<string | null>(null)
+  const [pinResetValue, setPinResetValue] = useState('')
+  const [pinResetBusy, setPinResetBusy] = useState(false)
+  const [pinResetError, setPinResetError] = useState('')
+  const [pinResetMessage, setPinResetMessage] = useState('')
   const staff = caretakerStaff.filter((entry) => entry.buildingId === activeProperty.id)
   const activeStaff = staff.filter((entry) => entry.isActive)
   const fieldLink = caretakerUrl(activeProperty.id)
@@ -1434,6 +1441,33 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
       setPin('')
     } catch (addError) {
       setError(addError instanceof Error ? addError.message : 'Could not add the caretaker.')
+    }
+  }
+
+  async function handleResetPin(entry: CaretakerStaff) {
+    setPinResetError('')
+    setPinResetMessage('')
+
+    if (!/^\d{4}$/.test(pinResetValue)) {
+      setPinResetError('Enter a new 4-digit PIN.')
+      return
+    }
+
+    setPinResetBusy(true)
+
+    try {
+      await resetCaretakerPin(entry.id, pinResetValue)
+      setPinResetMessage(
+        `PIN reset for ${entry.fullName}. Share the new PIN privately with the caretaker.`,
+      )
+      setPinResetStaffId(null)
+      setPinResetValue('')
+    } catch (resetError) {
+      setPinResetError(
+        resetError instanceof Error ? resetError.message : 'Could not reset the caretaker PIN.',
+      )
+    } finally {
+      setPinResetBusy(false)
     }
   }
 
@@ -1487,37 +1521,107 @@ function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
           ) : (
             <ul className="mt-sm divide-y divide-border rounded-md border border-border">
               {staff.map((entry) => (
-                <li
-                  key={entry.id}
-                  className="flex flex-wrap items-center justify-between gap-sm p-sm"
-                >
-                  <div className="min-w-0">
-                    <p className="text-label text-text">{entry.fullName}</p>
-                    <p className="text-caption text-text-muted">
-                      {entry.phone ?? 'No phone'} · PIN {'•'.repeat(4)} · added{' '}
-                      {formatDate(entry.createdAt)}
-                    </p>
+                <li key={entry.id} className="p-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-sm">
+                    <div className="min-w-0">
+                      <p className="text-label text-text">{entry.fullName}</p>
+                      <p className="text-caption text-text-muted">
+                        {entry.phone ?? 'No phone'} · PIN {'•'.repeat(4)} · added{' '}
+                        {formatDate(entry.createdAt)}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-xs">
+                      <StatusBadge tone={entry.isActive ? 'success' : 'neutral'}>
+                        {entry.isActive ? 'On duty' : 'Inactive'}
+                      </StatusBadge>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPinResetStaffId(
+                            pinResetStaffId === entry.id ? null : entry.id,
+                          )
+                          setPinResetValue('')
+                          setPinResetError('')
+                          setPinResetMessage('')
+                        }}
+                        aria-expanded={pinResetStaffId === entry.id}
+                        className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+                      >
+                        <KeyRound className="size-3" aria-hidden="true" />
+                        Reset PIN
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCaretakerStaffActive(entry.id, !entry.isActive)}
+                        className={`focus-ring rounded-full border px-sm py-xs text-caption ${
+                          entry.isActive
+                            ? 'border-danger/40 bg-danger/5 text-danger hover:border-danger'
+                            : 'border-success/40 bg-success/10 text-success hover:border-success'
+                        }`}
+                      >
+                        {entry.isActive ? 'Deactivate' : 'Reactivate'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-xs">
-                    <StatusBadge tone={entry.isActive ? 'success' : 'neutral'}>
-                      {entry.isActive ? 'On duty' : 'Inactive'}
-                    </StatusBadge>
-                    <button
-                      type="button"
-                      onClick={() => setCaretakerStaffActive(entry.id, !entry.isActive)}
-                      className={`focus-ring rounded-full border px-sm py-xs text-caption ${
-                        entry.isActive
-                          ? 'border-danger/40 bg-danger/5 text-danger hover:border-danger'
-                          : 'border-success/40 bg-success/10 text-success hover:border-success'
-                      }`}
-                    >
-                      {entry.isActive ? 'Deactivate' : 'Reactivate'}
-                    </button>
-                  </div>
+
+                  {pinResetStaffId === entry.id ? (
+                    <div className="mt-sm rounded-sm border border-accent/40 bg-accent-soft p-sm">
+                      <label
+                        htmlFor={`caretaker-reset-pin-${entry.id}`}
+                        className="text-caption text-accent-text"
+                      >
+                        New 4-digit PIN for {entry.fullName}
+                      </label>
+                      <div className="mt-xs flex flex-wrap items-center gap-xs">
+                        <input
+                          id={`caretaker-reset-pin-${entry.id}`}
+                          value={pinResetValue}
+                          onChange={(event) => {
+                            setPinResetValue(event.target.value.replace(/\D/g, '').slice(0, 4))
+                            setPinResetError('')
+                          }}
+                          inputMode="numeric"
+                          autoComplete="off"
+                          maxLength={4}
+                          placeholder="••••"
+                          autoFocus
+                          className="focus-ring w-28 rounded-sm border border-border bg-surface px-sm py-xs text-center font-mono tracking-[0.4em] text-text"
+                        />
+                        <Button
+                          onClick={() => {
+                            void handleResetPin(entry)
+                          }}
+                          disabled={pinResetBusy || pinResetValue.length !== 4}
+                          className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+                        >
+                          {pinResetBusy ? 'Saving…' : 'Save PIN'}
+                        </Button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPinResetStaffId(null)
+                            setPinResetValue('')
+                            setPinResetError('')
+                          }}
+                          className="focus-ring rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:text-text"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      {pinResetError ? (
+                        <p className="mt-xs text-caption text-danger">{pinResetError}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </li>
               ))}
             </ul>
           )}
+          {pinResetMessage ? (
+            <p className="mt-sm rounded-sm border border-success/30 bg-success/10 px-sm py-xs text-caption text-success">
+              {pinResetMessage}
+            </p>
+          ) : null}
         </div>
 
         <div className="rounded-md border border-border bg-background p-md">
