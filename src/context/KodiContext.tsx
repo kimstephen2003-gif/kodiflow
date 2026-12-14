@@ -18,6 +18,7 @@ import {
 } from '../data/mockData'
 import { buildPropertyBilling, buildUnitBilling, isPaymentInCycle } from '../lib/billing'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
+import { isValidKenyanPhone, sanitizeText } from '../lib/security'
 import { supabase } from '../lib/supabase'
 import { normalizeKenyanPhone } from '../lib/validation'
 import type {
@@ -91,7 +92,7 @@ export interface KodiContextValue {
   addCaretakerStaff: (input: AddCaretakerStaffInput) => CaretakerStaff
   setCaretakerStaffActive: (staffId: string, isActive: boolean) => void
   caretakerSession: CaretakerSession | null
-  startCaretakerSession: (staffId: string | null, pin: string) => boolean
+  startCaretakerSession: (staffId: string | null, pin: string) => Promise<boolean>
   endCaretakerSession: () => void
   auditLog: AuditLogEntry[]
   logAudit: (input: LogAuditInput) => AuditLogEntry
@@ -115,6 +116,9 @@ export interface KodiContextValue {
   tenantPortal: TenantPortalRequest | null
   openTenantPortal: (request?: TenantPortalRequest) => void
   closeTenantPortal: () => void
+  verifiedTenantPhone: string | null
+  loadVerifiedTenantPortal: (phone: string, secret: string) => Promise<void>
+  clearVerifiedTenantPortal: () => void
   receiptPaymentId: string | null
   openReceipt: (paymentId: string) => void
   closeReceipt: () => void
@@ -660,7 +664,7 @@ function roundMoney(value: number): number {
 }
 
 function buildUnitFromInput(input: AddUnitInput): Unit {
-  const unitNumber = input.unitNumber.trim()
+  const unitNumber = sanitizeText(input.unitNumber, 20)
 
   if (!unitNumber) {
     throw new Error('Unit code is required.')
@@ -687,10 +691,10 @@ function buildUnitFromInput(input: AddUnitInput): Unit {
     id: createId('unit'),
     unitNumber,
     floor: input.floor && input.floor > 0 ? input.floor : 1,
-    type: input.type.trim() || 'Bedsitter',
+    type: sanitizeText(input.type, 40) || 'Bedsitter',
     rentAmount: Math.round(input.rentAmount * 100) / 100,
     status: input.status,
-    tenantName: isOccupied ? input.tenantName?.trim() || null : null,
+    tenantName: isOccupied ? sanitizeText(input.tenantName ?? '', 80) || null : null,
     tenantPhone: isOccupied ? input.tenantPhone?.trim() || null : null,
     moveInDate: isOccupied ? new Date().toISOString().slice(0, 10) : null,
     depositAmount: Number.isFinite(input.depositAmount)
@@ -933,7 +937,6 @@ interface CaretakerStaffRow {
   property_id: string
   full_name: string
   phone: string | null
-  access_pin: string | null
   is_active: boolean | null
   created_at: string | null
 }
@@ -1215,7 +1218,6 @@ function rowToCaretakerStaff(row: CaretakerStaffRow): CaretakerStaff {
     buildingId: row.property_id,
     fullName: row.full_name,
     phone: row.phone ?? undefined,
-    accessPin: row.access_pin ?? '',
     isActive: row.is_active ?? true,
     createdAt: row.created_at ?? new Date().toISOString(),
   }
@@ -1549,7 +1551,7 @@ async function fetchCloudSnapshot(
         .order('created_at', { ascending: false }),
       client
         .from('caretaker_staff')
-        .select('*')
+        .select('id, property_id, full_name, phone, is_active, created_at')
         .in('property_id', propertyIds)
         .order('created_at', { ascending: true }),
       client
@@ -1606,118 +1608,64 @@ async function fetchCloudSnapshot(
   }
 }
 
-interface PublicSnapshot {
-  workspaces: Workspace[]
-  payments: Payment[]
-  maintenanceTickets?: MaintenanceTicket[]
+interface VerifiedTenantPortalEntry {
+  unit: UnitRow
+  property: PropertyRow
+  account: OwnerAccountRow | null
+  payments: PaymentRow[]
+  tickets: MaintenanceTicketRow[]
 }
 
-// The tenant portal signs in with its own phone account (not a Supabase auth
-// session), so it reads the shared portfolio rows (allowed by the anon RLS
-// policies). Properties are the root of the read: account metadata is
-// optional, so a missing owner_accounts row never hides a real building from a
-// tenant lookup.
-async function fetchPublicSnapshot(client: SupabaseClient): Promise<PublicSnapshot> {
-  const { data: propertyData, error: propertyError } = await client
-    .from('properties')
-    .select('*')
-    .order('created_at', { ascending: true })
+// get_verified_tenant_portal(p_phone, p_secret) returns only the rows that
+// belong to the verified tenant: their unit, its building, and that unit's
+// payments and repair tickets. Accept a single entry or a list (a tenant can
+// hold more than one unit) and tolerate snake_case aliases.
+function parseVerifiedTenantPortal(data: unknown): VerifiedTenantPortalEntry[] {
+  const entries = Array.isArray(data) ? data : data ? [data] : []
+  const parsed: VerifiedTenantPortalEntry[] = []
 
-  if (propertyError) {
-    throw new Error(propertyError.message)
-  }
-
-  const propertyRows = (propertyData ?? []) as PropertyRow[]
-
-  if (propertyRows.length === 0) {
-    return { workspaces: [], payments: [] }
-  }
-
-  const propertyIds = propertyRows.map((property) => property.id)
-
-  const [accountResult, unitsResult, paymentsResult, maintenanceResult] =
-    await Promise.all([
-      client.from('owner_accounts').select('*').order('created_at', { ascending: true }),
-      client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
-      client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
-      client
-        .from('maintenance_tickets')
-        .select('*')
-        .in('property_id', propertyIds)
-        .order('created_at', { ascending: false }),
-    ])
-
-  if (unitsResult.error) {
-    throw new Error(unitsResult.error.message)
-  }
-
-  const accounts = (accountResult.error
-    ? []
-    : ((accountResult.data ?? []) as OwnerAccountRow[]))
-  const accountIds = new Set(accounts.map((account) => account.id))
-
-  for (const property of propertyRows) {
-    if (accountIds.has(property.owner_account_id)) {
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') {
       continue
     }
 
-    accounts.push({
-      id: property.owner_account_id,
-      name: property.name,
-      portfolio_name: property.name,
-      owner_name: null,
-      owner_email: null,
-      phone: null,
-      location: property.location,
-      plan: null,
-      created_at: null,
-    })
-    accountIds.add(property.owner_account_id)
-  }
+    const record = entry as Record<string, unknown>
+    const unit = record.unit as UnitRow | undefined
+    const property = (record.property ?? record.building) as PropertyRow | undefined
 
-  return {
-    workspaces: rowsToWorkspaces(
-      accounts,
-      propertyRows,
-      (unitsResult.data ?? []) as UnitRow[],
-    ),
-    payments: paymentsResult.error
-      ? []
-      : ((paymentsResult.data ?? []) as PaymentRow[]).map(rowToPayment),
-    maintenanceTickets: maintenanceResult.error
-      ? undefined
-      : ((maintenanceResult.data ?? []) as MaintenanceTicketRow[]).map(
-          rowToMaintenanceTicket,
-        ),
-  }
-}
-
-// Keep payments recorded locally while a snapshot is in flight, but drop demo
-// rows that do not belong to the loaded portfolio.
-function mergeTenantPayments(
-  fetched: Payment[],
-  current: Payment[],
-  workspaces: Workspace[],
-): Payment[] {
-  const unitIds = new Set(
-    workspaces.flatMap((workspace) =>
-      workspace.properties.flatMap((property) => property.units.map((unit) => unit.id)),
-    ),
-  )
-  const merged = new Map<string, Payment>()
-
-  for (const payment of fetched) {
-    merged.set(payment.id, payment)
-  }
-
-  for (const payment of current) {
-    if (!merged.has(payment.id) && unitIds.has(payment.unitId)) {
-      merged.set(payment.id, payment)
+    if (
+      !unit ||
+      typeof unit.id !== 'string' ||
+      !property ||
+      typeof property.id !== 'string'
+    ) {
+      continue
     }
+
+    const payments = record.payments
+    const tickets =
+      record.maintenance_tickets ?? record.tickets ?? record.repair_tickets
+
+    parsed.push({
+      unit,
+      property,
+      account: (record.owner_account ?? record.account ?? null) as OwnerAccountRow | null,
+      payments: Array.isArray(payments) ? (payments as PaymentRow[]) : [],
+      tickets: Array.isArray(tickets) ? (tickets as MaintenanceTicketRow[]) : [],
+    })
   }
 
-  return [...merged.values()]
+  return parsed
 }
+
+interface CaretakerPublicRow {
+  id?: unknown
+  full_name?: unknown
+  phone?: unknown
+  is_active?: unknown
+  created_at?: unknown
+}
+
 
 /* ------------------------------------------------------------------ */
 /* Provider                                                            */
@@ -1748,6 +1696,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [tenantPortal, setTenantPortal] = useState<TenantPortalRequest | null>(
     readInitialTenantPortalRequest,
   )
+  const [verifiedTenantPhone, setVerifiedTenantPhone] = useState<string | null>(null)
   const [receiptPaymentId, setReceiptPaymentId] = useState<string | null>(
     readInitialReceiptId,
   )
@@ -1778,8 +1727,6 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [syncError, setSyncError] = useState<string | null>(null)
   const signedInUserIdRef = useRef<string | null>(null)
   const syncRef = useRef<{ userId: string; promise: Promise<CloudSnapshot> } | null>(null)
-  const publicSyncRef = useRef<Promise<PublicSnapshot> | null>(null)
-  const publicLoadedRef = useRef(false)
   const clearedPortfolioRef = useRef(false)
   const clearedUserIdRef = useRef<string | null>(null)
   const rolledPeriodsRef = useRef<Set<string>>(new Set())
@@ -1972,7 +1919,6 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       // Reload the shared tenant portfolio after a sign-out instead of
       // keeping the owner snapshot or stale demo data on screen.
-      publicLoadedRef.current = false
       resetToDemoData()
     }
   }, [user, resetToDemoData])
@@ -2053,55 +1999,46 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     }
   }, [user])
 
-  // Load the shared portfolio for the tenant portal (no Supabase session).
-  // Runs once per page load, and again only if a signed-in owner signs out.
-  const tenantMode = tenantPortal !== null
-
+  // Caretaker field links have no owner session. Load only the public
+  // directory (names, phones, active flag) for the active building: the PIN
+  // is verified server-side by verify_caretaker_pin and never read here.
   useEffect(() => {
-    if (!supabase || !tenantMode || user || publicLoadedRef.current) {
+    if (!supabase || !activePropertyId || user || !caretakerLocked) {
       return
     }
 
     const client = supabase
-    const promise = publicSyncRef.current ?? fetchPublicSnapshot(client)
+    const buildingId = activePropertyId
+    let active = true
 
-    publicSyncRef.current = promise
-    publicLoadedRef.current = true
-
-    promise
-      .then((snapshot) => {
-        if (snapshot.workspaces.length === 0) {
-          setSyncError('No cloud portfolio found. Showing demo data.')
+    void client
+      .rpc('get_building_caretakers_public', { p_building_id: buildingId })
+      .then(({ data, error }) => {
+        if (!active || error || !Array.isArray(data)) {
           return
         }
 
-        setSyncError(null)
-        setWorkspaces(snapshot.workspaces)
-        setPayments((current) =>
-          mergeTenantPayments(snapshot.payments, current, snapshot.workspaces),
-        )
+        const staff = (data as CaretakerPublicRow[])
+          .map((row) => ({
+            id: typeof row.id === 'string' ? row.id : '',
+            buildingId,
+            fullName: sanitizeText(
+              typeof row.full_name === 'string' ? row.full_name : 'Caretaker',
+              80,
+            ),
+            phone: typeof row.phone === 'string' ? row.phone : undefined,
+            isActive: row.is_active !== false,
+            createdAt: typeof row.created_at === 'string' ? row.created_at : '',
+          }))
+          .filter((entry) => entry.id.length > 0 && entry.isActive)
 
-        if (snapshot.maintenanceTickets) {
-          syncMaintenanceTickets(snapshot.maintenanceTickets)
-        }
+        setCaretakerStaff(staff)
+      })
 
-        setActiveWorkspaceId(snapshot.workspaces[0].id)
-        setActivePropertyId(snapshot.workspaces[0].properties[0]?.id ?? '')
-      })
-      .catch((error: unknown) => {
-        publicLoadedRef.current = false
-        setSyncError(
-          `Tenant portal data unavailable: ${
-            error instanceof Error ? error.message : 'unknown error'
-          }. Showing demo data.`,
-        )
-      })
-      .finally(() => {
-        if (publicSyncRef.current === promise) {
-          publicSyncRef.current = null
-        }
-      })
-  }, [syncMaintenanceTickets, tenantMode, user])
+    return () => {
+      active = false
+    }
+  }, [activePropertyId, caretakerLocked, user])
 
   useEffect(() => {
     const thisPeriod = currentBillingPeriod()
@@ -2359,7 +2296,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
   const addCaretakerStaff = useCallback(
     (input: AddCaretakerStaffInput): CaretakerStaff => {
-      const fullName = input.fullName.trim()
+      const fullName = sanitizeText(input.fullName, 80)
       const accessPin = normalizePin(input.accessPin)
 
       if (!fullName) {
@@ -2374,12 +2311,12 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         throw new Error('Select a building before adding a caretaker.')
       }
 
+      // The PIN is sent once to Supabase and never kept in app state.
       const staff: CaretakerStaff = {
         id: createUuid(),
         buildingId: activeProperty.id,
         fullName,
         phone: input.phone?.trim() || undefined,
-        accessPin,
         isActive: true,
         createdAt: new Date().toISOString(),
       }
@@ -2397,7 +2334,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
             property_id: staff.buildingId,
             full_name: staff.fullName,
             phone: staff.phone ?? null,
-            access_pin: staff.accessPin,
+            access_pin: accessPin,
             is_active: staff.isActive,
             created_at: staff.createdAt,
           })
@@ -2466,7 +2403,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   )
 
   const startCaretakerSession = useCallback(
-    (staffId: string | null, pin: string): boolean => {
+    async (staffId: string | null, pin: string): Promise<boolean> => {
       const normalized = normalizePin(pin)
 
       if (!normalized) {
@@ -2482,7 +2419,35 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           ? activeStaff.find((entry) => entry.id === staffId)
           : null
 
-        if (!staff || staff.accessPin !== normalized) {
+        if (!staff) {
+          return false
+        }
+
+        if (supabase) {
+          // PINs live only in the database: compare them server-side.
+          const { data, error } = await supabase.rpc('verify_caretaker_pin', {
+            p_building_id: activeProperty.id,
+            p_staff_id: staff.id,
+            p_pin: normalized,
+          })
+
+          if (error) {
+            setSyncError(`Caretaker PIN could not be verified: ${error.message}`)
+            return false
+          }
+
+          const verified =
+            data === true ||
+            (data !== null &&
+              typeof data === 'object' &&
+              (data as { verified?: unknown }).verified === true)
+
+          if (!verified) {
+            return false
+          }
+        } else if (normalized !== caretakerPin) {
+          // Demo mode keeps no staff PINs in memory, so only the landlord PIN
+          // can unlock field mode.
           return false
         }
 
@@ -2660,6 +2625,136 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       params.delete('phone')
     })
   }, [])
+
+  // Signed-out tenants never read the portfolio directly. Their unit,
+  // building, payments, and repair tickets come from one server-side scoped
+  // RPC that re-checks the phone + secret pair.
+  const loadVerifiedTenantPortal = useCallback(
+    async (phone: string, secret: string) => {
+      if (!supabase) {
+        throw new Error(
+          'Cloud sign-in is not configured. Add Supabase environment variables.',
+        )
+      }
+
+      const normalized = normalizeKenyanPhone(phone)
+
+      if (!normalized || !isValidKenyanPhone(normalized)) {
+        throw new Error('Enter a valid Kenyan phone number: 07…, 01…, or +254…')
+      }
+
+      if (secret.length < 4) {
+        throw new Error('Your PIN or password must be at least 4 characters.')
+      }
+
+      const { data, error } = await supabase.rpc('get_verified_tenant_portal', {
+        p_phone: normalized,
+        p_secret: secret,
+      })
+
+      if (error) {
+        throw new Error(error.message)
+      }
+
+      const entries = parseVerifiedTenantPortal(data)
+
+      if (entries.length === 0) {
+        throw new Error('No unit was found for this tenant account.')
+      }
+
+      const properties = new Map<string, Property>()
+      const workspaceMeta = new Map<
+        string,
+        { accountId: string; account: OwnerAccountRow | null }
+      >()
+      const scopedPayments = new Map<string, Payment>()
+      const scopedTickets = new Map<string, MaintenanceTicket>()
+
+      for (const entry of entries) {
+        const unit = rowToUnit(entry.unit)
+        const existing = properties.get(entry.property.id)
+
+        properties.set(
+          entry.property.id,
+          existing
+            ? { ...existing, units: [...existing.units, unit] }
+            : rowToProperty(entry.property, [unit]),
+        )
+
+        if (!workspaceMeta.has(entry.property.id)) {
+          workspaceMeta.set(entry.property.id, {
+            accountId: entry.property.owner_account_id || entry.property.id,
+            account: entry.account,
+          })
+        }
+
+        for (const row of entry.payments) {
+          const payment = rowToPayment(row)
+          scopedPayments.set(payment.id, payment)
+        }
+
+        for (const row of entry.tickets) {
+          const ticket = rowToMaintenanceTicket(row)
+          scopedTickets.set(ticket.id, ticket)
+        }
+      }
+
+      const scopedWorkspaces = new Map<string, Workspace>()
+
+      for (const property of properties.values()) {
+        const meta = workspaceMeta.get(property.id)
+        const accountId = meta?.accountId ?? property.id
+        const account = meta?.account ?? null
+        const existing = scopedWorkspaces.get(accountId)
+
+        if (existing) {
+          existing.properties.push(property)
+          continue
+        }
+
+        scopedWorkspaces.set(accountId, {
+          id: accountId,
+          name: account?.name ?? property.name,
+          portfolioName: account?.portfolio_name ?? property.name,
+          ownerName: account?.owner_name ?? '',
+          ownerEmail: account?.owner_email ?? '',
+          phone: account?.phone ?? '',
+          location: account?.location ?? property.location ?? '',
+          plan: normalizePlan(account?.plan ?? null),
+          createdAt: account?.created_at ?? new Date().toISOString(),
+          properties: [property],
+        })
+      }
+
+      const nextWorkspaces = [...scopedWorkspaces.values()]
+
+      setWorkspaces(nextWorkspaces)
+      setPayments([...scopedPayments.values()])
+
+      if (scopedTickets.size > 0) {
+        syncMaintenanceTickets([...scopedTickets.values()])
+      }
+
+      setOpeningArrears({})
+      setActiveWorkspaceId(nextWorkspaces[0].id)
+      setActivePropertyId(nextWorkspaces[0].properties[0]?.id ?? '')
+      setVerifiedTenantPhone(normalized)
+      setSyncError(null)
+    },
+    [syncMaintenanceTickets],
+  )
+
+  const clearVerifiedTenantPortal = useCallback(() => {
+    setVerifiedTenantPhone(null)
+    setPayments([])
+    setInspectUnitId(null)
+
+    if (!user) {
+      // Nothing owner-side is loaded: return to the pristine demo state so a
+      // shared device does not keep the previous tenant's scoped data.
+      resetToDemoData()
+    }
+  }, [resetToDemoData, user])
 
   const openReceipt = useCallback((paymentId: string) => {
     setReceiptPaymentId(paymentId)
@@ -3112,7 +3207,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         throw new Error('Expense amount must be greater than zero.')
       }
 
-      const description = input.description.trim()
+      const description = sanitizeText(input.description, 200)
 
       if (!description) {
         throw new Error('Expense description is required.')
@@ -3215,7 +3310,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
   const submitMaintenanceTicket = useCallback(
     (input: SubmitMaintenanceTicketInput): MaintenanceTicket => {
-      const description = input.description.trim()
+      const description = sanitizeText(input.description, 1000)
 
       if (!description) {
         throw new Error('Describe the issue before submitting.')
@@ -3225,8 +3320,8 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         id: createUuid(),
         buildingId: input.buildingId,
         unitId: input.unitId,
-        unitCode: input.unitCode,
-        tenantName: input.tenantName,
+        unitCode: sanitizeText(input.unitCode, 20),
+        tenantName: sanitizeText(input.tenantName, 80) || 'Tenant',
         category: input.category,
         description,
         photoUrl: input.photoUrl,
@@ -3289,7 +3384,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
             : existing.resolvedAt
       const staffNote =
         input.staffNote !== undefined
-          ? input.staffNote.trim() || undefined
+          ? sanitizeText(input.staffNote, 500) || undefined
           : existing.staffNote
       const acknowledging = input.status === 'in_progress'
       const actorName =
@@ -4117,7 +4212,8 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         throw new Error('Unit not found.')
       }
 
-      const nextUnitNumber = input.unitNumber?.trim() || existing.unitNumber
+      const nextUnitNumber =
+        (input.unitNumber ? sanitizeText(input.unitNumber, 20) : '') || existing.unitNumber
       const propertyWithUnit = workspaces
         .flatMap((workspace) => workspace.properties)
         .find((property) => property.units.some((unit) => unit.id === unitId))
@@ -4134,7 +4230,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       const isOccupied = nextStatus === 'occupied'
       const nextTenantName =
         input.tenantName !== undefined
-          ? input.tenantName?.trim() || null
+          ? sanitizeText(input.tenantName ?? '', 80) || null
           : existing.tenantName
       const nextTenantPhone =
         input.tenantPhone !== undefined
@@ -4890,6 +4986,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     tenantPortal,
     openTenantPortal,
     closeTenantPortal,
+    verifiedTenantPhone,
+    loadVerifiedTenantPortal,
+    clearVerifiedTenantPortal,
     receiptPaymentId,
     openReceipt,
     closeReceipt,

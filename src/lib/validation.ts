@@ -1,6 +1,9 @@
+import { isValidKraPin, KRA_PIN_PATTERN } from './security'
+
+export { KRA_PIN_PATTERN }
+
 export const KENYAN_PHONE_PATTERN = /^(?:\+?254|0)[17]\d{8}$/
 export const PERSON_NAME_PATTERN = /^[A-Za-z\s.'-]+$/
-export const KRA_PIN_PATTERN = /^[AP]\d{9}[A-Z]$/
 export const NATIONAL_ID_PATTERN = /^\d{7,9}$/
 
 /**
@@ -127,7 +130,7 @@ export function validateKraPin(value: string): string | null {
     return null
   }
 
-  return KRA_PIN_PATTERN.test(trimmed)
+  return isValidKraPin(trimmed)
     ? null
     : 'Enter a valid KRA PIN, e.g. A001234567Z.'
 }

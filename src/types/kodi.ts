@@ -73,7 +73,6 @@ export interface CaretakerStaff {
   buildingId: string
   fullName: string
   phone?: string
-  accessPin: string
   isActive: boolean
   createdAt: string
 }

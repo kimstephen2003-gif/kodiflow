@@ -50,6 +50,14 @@ import {
 } from '../lib/receiptExport'
 import { supabase } from '../lib/supabase'
 import {
+  checkRateLimit,
+  clearRateLimit,
+  isValidKenyanPhone,
+  isValidPositiveAmount,
+  rateLimitMessage,
+  sanitizeText,
+} from '../lib/security'
+import {
   normalizeKenyanPhone,
   sanitizeAmountInput,
   sanitizePhoneInput,
@@ -60,8 +68,6 @@ import {
   type MaintenanceCategory,
   type MaintenanceStatus,
   type MaintenanceTicket,
-  type Payment,
-  type PaymentMethod,
   type Property,
   type TenantAccountSession,
   type Unit,
@@ -225,119 +231,6 @@ function categoryIcon(category: MaintenanceCategory): LucideIcon {
   return HelpCircle
 }
 
-const maintenanceStatuses: MaintenanceStatus[] = ['open', 'in_progress', 'resolved']
-
-interface TenantMaintenanceRow {
-  id: string
-  property_id: string
-  unit_id: string | null
-  unit_code: string
-  tenant_name: string | null
-  category: string | null
-  description: string
-  photo_url: string | null
-  status: string | null
-  repair_cost: number | null
-  created_at: string | null
-  resolved_at: string | null
-  acknowledged_by?: string | null
-  acknowledged_at?: string | null
-  staff_note?: string | null
-}
-
-function rowToTenantTicket(row: TenantMaintenanceRow): MaintenanceTicket {
-  const category = maintenanceCategories.includes(row.category as MaintenanceCategory)
-    ? (row.category as MaintenanceCategory)
-    : 'other'
-  const status = maintenanceStatuses.includes(row.status as MaintenanceStatus)
-    ? (row.status as MaintenanceStatus)
-    : 'open'
-  const repairCost = Number(row.repair_cost)
-
-  return {
-    id: row.id,
-    buildingId: row.property_id,
-    unitId: row.unit_id ?? '',
-    unitCode: row.unit_code,
-    tenantName: row.tenant_name ?? 'Tenant',
-    category,
-    description: row.description,
-    photoUrl: row.photo_url ?? undefined,
-    status,
-    repairCost:
-      row.repair_cost === null || row.repair_cost === undefined || !Number.isFinite(repairCost)
-        ? undefined
-        : repairCost,
-    createdAt: row.created_at ?? new Date().toISOString(),
-    resolvedAt: row.resolved_at ?? undefined,
-    acknowledgedBy: row.acknowledged_by ?? undefined,
-    acknowledgedAt: row.acknowledged_at ?? undefined,
-    staffNote: row.staff_note ?? undefined,
-  }
-}
-
-async function fetchUnitTickets(unitId: string): Promise<MaintenanceTicket[] | null> {
-  if (!supabase) {
-    return null
-  }
-
-  const { data, error } = await supabase
-    .from('maintenance_tickets')
-    .select('*')
-    .eq('unit_id', unitId)
-    .order('created_at', { ascending: false })
-
-  if (error || !data) {
-    return null
-  }
-
-  return (data as TenantMaintenanceRow[]).map(rowToTenantTicket)
-}
-
-interface TenantPaymentRow {
-  id: string
-  unit_id: string
-  amount: number | null
-  reference: string
-  method: string | null
-  paid_at: string | null
-  recorded_by: string | null
-}
-
-const paymentMethods: PaymentMethod[] = ['M-Pesa', 'Bank Transfer', 'Cash']
-
-function rowToTenantPayment(row: TenantPaymentRow): Payment {
-  return {
-    id: row.id,
-    unitId: row.unit_id,
-    amount: Number.isFinite(Number(row.amount)) ? Number(row.amount) : 0,
-    reference: row.reference,
-    method: paymentMethods.includes(row.method as PaymentMethod)
-      ? (row.method as PaymentMethod)
-      : 'M-Pesa',
-    date: row.paid_at ?? new Date().toISOString(),
-    recordedBy: row.recorded_by ?? '',
-  }
-}
-
-async function fetchUnitPayments(unitId: string): Promise<Payment[] | null> {
-  if (!supabase) {
-    return null
-  }
-
-  const { data, error } = await supabase
-    .from('payments')
-    .select('*')
-    .eq('unit_id', unitId)
-    .order('paid_at', { ascending: false })
-
-  if (error || !data) {
-    return null
-  }
-
-  return (data as TenantPaymentRow[]).map(rowToTenantPayment)
-}
-
 function CategoryGlyph({
   category,
   className,
@@ -428,49 +321,41 @@ type TenantAuthTab = 'signin' | 'signup' | 'pay'
 
 const authPillSpring = { type: 'spring', stiffness: 420, damping: 34 } as const
 
-function readStoredTenantSession(): TenantAccountSession | null {
+// Only the phone number is remembered, to prefill sign-in. The PIN/password
+// stays in memory for the tab's lifetime and is never written to storage.
+function readStoredTenantPhone(): string {
   if (typeof window === 'undefined') {
-    return null
+    return ''
   }
 
   try {
     const raw = window.localStorage.getItem(TENANT_SESSION_STORAGE_KEY)
 
     if (!raw) {
-      return null
+      return ''
     }
 
     const parsed: unknown = JSON.parse(raw)
 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return null
+      return ''
     }
 
-    const entry = parsed as Record<string, unknown>
-    const phone = typeof entry.phone === 'string' ? normalizeKenyanPhone(entry.phone) : null
-
-    if (!phone) {
-      return null
-    }
-
-    return {
-      phone,
-      signedInAt:
-        typeof entry.signedInAt === 'string' ? entry.signedInAt : new Date().toISOString(),
-    }
+    const phone = (parsed as Record<string, unknown>).phone
+    return typeof phone === 'string' ? normalizeKenyanPhone(phone) ?? '' : ''
   } catch {
-    return null
+    return ''
   }
 }
 
-function persistTenantSession(session: TenantAccountSession | null): void {
+function persistTenantPhone(phone: string | null): void {
   if (typeof window === 'undefined') {
     return
   }
 
   try {
-    if (session) {
-      window.localStorage.setItem(TENANT_SESSION_STORAGE_KEY, JSON.stringify(session))
+    if (phone) {
+      window.localStorage.setItem(TENANT_SESSION_STORAGE_KEY, JSON.stringify({ phone }))
     } else {
       window.localStorage.removeItem(TENANT_SESSION_STORAGE_KEY)
     }
@@ -500,26 +385,40 @@ export function TenantPortal() {
     closeTenantPortal,
     getUnitBillingFor,
     openTenantPortal,
-    syncMaintenanceTickets,
-    syncUnitPayments,
+    loadVerifiedTenantPortal,
+    verifiedTenantPhone,
+    clearVerifiedTenantPortal,
     syncError,
   } = useKodi()
-  const [tenantSession, setTenantSession] = useState<TenantAccountSession | null>(
-    readStoredTenantSession,
-  )
+  const [tenantSession, setTenantSession] = useState<TenantAccountSession | null>(null)
+  const [tenantSecret, setTenantSecret] = useState('')
+  const [prefillPhone] = useState(readStoredTenantPhone)
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null)
   const [receiptExport, setReceiptExport] = useState<{
     paymentId: string
     format: ReceiptExportFormat
   } | null>(null)
   const [receiptExportError, setReceiptExportError] = useState('')
-  const [remoteTickets, setRemoteTickets] = useState<MaintenanceTicket[]>([])
+  const [portalDataError, setPortalDataError] = useState('')
   const [ticketRefreshKey, setTicketRefreshKey] = useState(0)
 
-  const matches = useMemo(
-    () => (tenantSession ? findUnitsByPhone(workspaces, tenantSession.phone) : []),
-    [tenantSession, workspaces],
-  )
+  const matches = useMemo(() => {
+    if (!tenantSession) {
+      return []
+    }
+
+    // Once the server has verified this phone, every unit in the workspace
+    // already belongs to the tenant.
+    if (verifiedTenantPhone && verifiedTenantPhone === tenantSession.phone) {
+      return workspaces.flatMap((workspace) =>
+        workspace.properties.flatMap((property) =>
+          property.units.map((unit) => ({ unit, property, workspace })),
+        ),
+      )
+    }
+
+    return findUnitsByPhone(workspaces, tenantSession.phone)
+  }, [tenantSession, verifiedTenantPhone, workspaces])
   const requestedUnitId = tenantPortal?.unitId ?? null
   const requestedUnitMatch =
     requestedUnitId && matches.some((match) => match.unit.id === requestedUnitId)
@@ -530,47 +429,44 @@ export function TenantPortal() {
       ? selectedUnitId
       : requestedUnitMatch ?? (matches.length === 1 ? matches[0].unit.id : null)
   const selectedMatch = findUnitMatch(workspaces, effectiveUnitId)
-  const resolvedUnitId = selectedMatch?.unit.id ?? null
   const billing = selectedMatch ? getUnitBillingFor(selectedMatch.unit.id) : undefined
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' })
   }, [])
 
-  // Load the unit's payments and tickets straight from Supabase whenever the
-  // signed-in tenant's unit resolves, then mirror them into KodiContext so the
-  // balance and repair tracking status survive a refresh.
+  // Load the tenant's unit, building, payments, and tickets through the
+  // server-scoped RPC whenever a verified session (or the repair refresh
+  // key) changes. The secret is held in memory only.
   useEffect(() => {
-    if (!resolvedUnitId) {
+    if (!tenantSession || !tenantSecret) {
       return
     }
 
     let active = true
 
-    void Promise.all([
-      fetchUnitTickets(resolvedUnitId),
-      fetchUnitPayments(resolvedUnitId),
-    ]).then(([tickets, unitPayments]) => {
-      if (!active) {
-        return
-      }
-
-      if (tickets) {
-        setRemoteTickets(tickets)
-        syncMaintenanceTickets(tickets)
-      }
-
-      if (unitPayments) {
-        syncUnitPayments(unitPayments)
-      }
-    })
+    void loadVerifiedTenantPortal(tenantSession.phone, tenantSecret)
+      .then(() => {
+        if (active) {
+          setPortalDataError('')
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setPortalDataError(
+            error instanceof Error
+              ? error.message
+              : 'Could not load your unit details. Try signing in again.',
+          )
+        }
+      })
 
     return () => {
       active = false
     }
-  }, [resolvedUnitId, ticketRefreshKey, syncMaintenanceTickets, syncUnitPayments])
+  }, [tenantSession, tenantSecret, ticketRefreshKey, loadVerifiedTenantPortal])
 
-  function handleSignedIn(nextSession: TenantAccountSession) {
+  function handleSignedIn(nextSession: TenantAccountSession, secret: string) {
     const signedInMatches = findUnitsByPhone(workspaces, nextSession.phone)
     const requestedUnit =
       tenantPortal?.unitId &&
@@ -579,16 +475,19 @@ export function TenantPortal() {
         : null
 
     setTenantSession(nextSession)
-    persistTenantSession(nextSession)
+    setTenantSecret(secret)
+    persistTenantPhone(nextSession.phone)
     setSelectedUnitId(requestedUnit)
     openTenantPortal(requestedUnit ? { unitId: requestedUnit } : {})
   }
 
   function handleSignOut() {
     setTenantSession(null)
-    persistTenantSession(null)
+    setTenantSecret('')
+    persistTenantPhone(null)
     setSelectedUnitId(null)
-    setRemoteTickets([])
+    setPortalDataError('')
+    clearVerifiedTenantPortal()
     openTenantPortal({})
   }
 
@@ -644,6 +543,14 @@ export function TenantPortal() {
             className="mb-md rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption text-danger"
           >
             {syncError}
+          </p>
+        ) : null}
+        {portalDataError ? (
+          <p
+            role="alert"
+            className="mb-md rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption text-danger"
+          >
+            {portalDataError}
           </p>
         ) : null}
         {tenantSession && matches.length > 1 ? (
@@ -704,7 +611,6 @@ export function TenantPortal() {
                 <MaintenanceCard
                   key={`repairs-${selectedMatch.unit.id}`}
                   match={selectedMatch}
-                  remoteTickets={remoteTickets}
                   onRefresh={() => setTicketRefreshKey((key) => key + 1)}
                 />
               </div>
@@ -737,7 +643,7 @@ export function TenantPortal() {
         ) : (
           <div className="mx-auto max-w-copy">
             <TenantAuthCard
-              initialPhone={tenantPortal?.phone ?? ''}
+              initialPhone={tenantPortal?.phone || prefillPhone}
               onSignedIn={handleSignedIn}
             />
 
@@ -909,7 +815,7 @@ function TenantAuthCard({
   onSignedIn,
 }: {
   initialPhone: string
-  onSignedIn: (session: TenantAccountSession) => void
+  onSignedIn: (session: TenantAccountSession, secret: string) => void
 }) {
   const [tab, setTab] = useState<TenantAuthTab>('signin')
   const [phone, setPhone] = useState(initialPhone)
@@ -935,7 +841,7 @@ function TenantAuthCard({
     setError('')
     const normalized = normalizeKenyanPhone(phone)
 
-    if (!normalized) {
+    if (!normalized || !isValidKenyanPhone(normalized)) {
       setError('Enter a valid Kenyan phone number: 07…, 01…, or +254…')
       return
     }
@@ -955,6 +861,14 @@ function TenantAuthCard({
       return
     }
 
+    const rateKey = `tenant-auth:${normalized}`
+    const limit = checkRateLimit(rateKey, 5, 60_000)
+
+    if (!limit.allowed) {
+      setError(rateLimitMessage(limit))
+      return
+    }
+
     setBusy(true)
 
     try {
@@ -970,9 +884,10 @@ function TenantAuthCard({
         return
       }
 
+      clearRateLimit(rateKey)
       setSecret('')
       setConfirmSecret('')
-      onSignedIn(sessionFromRpc(normalized, data))
+      onSignedIn(sessionFromRpc(normalized, data), secret)
     } catch (authError) {
       setError(
         authError instanceof Error
@@ -1082,6 +997,7 @@ function TenantAuthCard({
                 setError('')
               }}
               autoComplete={tab === 'signup' ? 'new-password' : 'current-password'}
+              maxLength={128}
               placeholder="At least 4 characters"
               className={`${inputClass(Boolean(error))} mt-xs`}
             />
@@ -1101,6 +1017,7 @@ function TenantAuthCard({
                   setError('')
                 }}
                 autoComplete="new-password"
+                maxLength={128}
                 placeholder="Repeat it exactly"
                 className={`${inputClass(Boolean(error))} mt-xs`}
               />
@@ -1194,7 +1111,7 @@ function BlindPayCard() {
       return null
     }
 
-    const code = unitCode.trim().toUpperCase()
+    const code = sanitizeText(unitCode, 12).toUpperCase()
     return (
       building.units.find((unit) => unit.unitNumber.trim().toUpperCase() === code) ?? null
     )
@@ -1233,9 +1150,17 @@ function BlindPayCard() {
       return
     }
 
-    if (!Number.isFinite(amount) || amount < 1) {
+    if (!isValidPositiveAmount(amount) || amount < 1) {
       setStage('error')
       setMessage('Enter an amount of at least KES 1.')
+      return
+    }
+
+    const limit = checkRateLimit(`mpesa-stk:${phone}`, 3, 60_000)
+
+    if (!limit.allowed) {
+      setStage('error')
+      setMessage(rateLimitMessage(limit))
       return
     }
 
@@ -1388,7 +1313,7 @@ function BlindPayCard() {
             id="blind-pay-unit"
             value={unitCode}
             onChange={(event) => {
-              setUnitCode(event.target.value.toUpperCase())
+              setUnitCode(sanitizeText(event.target.value.toUpperCase(), 12))
               setStage('idle')
               setMessage('')
             }}
@@ -1953,19 +1878,27 @@ function MpesaPayCard({
   function handleSend() {
     const phone = normalizeKenyanPhone(payerPhone)
 
-    if (!phone) {
+    if (!phone || !isValidKenyanPhone(phone)) {
       setStage('error')
       setMessage('Enter a valid Kenyan M-Pesa number: 07…, 01…, or +254…')
       return
     }
 
-    if (!Number.isFinite(amount) || amount < minimum) {
+    if (!isValidPositiveAmount(amount) || amount < minimum) {
       setStage('error')
       setMessage(
         `Minimum payment is ${formatKes(minimum)}${
           sandboxMode ? ' in sandbox mode' : ' for live M-Pesa'
         }.`,
       )
+      return
+    }
+
+    const limit = checkRateLimit(`mpesa-stk:${phone}`, 3, 60_000)
+
+    if (!limit.allowed) {
+      setStage('error')
+      setMessage(rateLimitMessage(limit))
       return
     }
 
@@ -2274,11 +2207,9 @@ function MpesaPayCard({
 
 function MaintenanceCard({
   match,
-  remoteTickets,
   onRefresh,
 }: {
   match: TenantUnitMatch
-  remoteTickets: MaintenanceTicket[]
   onRefresh: () => void
 }) {
   const { submitMaintenanceTicket, maintenanceTickets } = useKodi()
@@ -2291,26 +2222,15 @@ function MaintenanceCard({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const unitId = match.unit.id
 
-  const unitTickets = useMemo(() => {
-    const merged = new Map<string, MaintenanceTicket>()
-
-    for (const ticket of maintenanceTickets) {
-      if (ticket.unitId === unitId) {
-        merged.set(ticket.id, ticket)
-      }
-    }
-
-    // Supabase rows win: they carry the caretaker acknowledgment and notes.
-    for (const ticket of remoteTickets) {
-      if (ticket.unitId === unitId) {
-        merged.set(ticket.id, ticket)
-      }
-    }
-
-    return [...merged.values()].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-    )
-  }, [maintenanceTickets, remoteTickets, unitId])
+  const unitTickets = useMemo(
+    () =>
+      maintenanceTickets
+        .filter((ticket) => ticket.unitId === unitId)
+        .sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+        ),
+    [maintenanceTickets, unitId],
+  )
 
   function handlePhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
@@ -2426,11 +2346,12 @@ function MaintenanceCard({
             id="repair-description"
             value={description}
             onChange={(event) => {
-              setDescription(event.target.value)
+              setDescription(sanitizeText(event.target.value, 1000))
               setError('')
               setSubmittedId(null)
             }}
             rows={3}
+            maxLength={1000}
             placeholder="e.g. The kitchen tap is leaking and the floor stays wet."
             className={`${inputClass()} mt-xs resize-y`}
           />

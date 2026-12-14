@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   Building2,
@@ -33,6 +33,7 @@ import { SegmentedControl, type SegmentedOption } from '../components/SegmentedC
 import { StatusBadge } from '../components/StatusBadge'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
+import { checkRateLimit, rateLimitMessage } from '../lib/security'
 import {
   compressImageFile,
   formatCaptureTimestamp,
@@ -748,6 +749,14 @@ function LandlordUnlockModal({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState('')
 
   function handleUnlock() {
+    const limit = checkRateLimit('landlord-unlock', 5, 60_000)
+
+    if (!limit.allowed) {
+      setError(rateLimitMessage(limit))
+      setPin('')
+      return
+    }
+
     if (unlockLandlordAccess(pin)) {
       onClose()
       return
@@ -869,22 +878,60 @@ function CaretakerGate({ onLandlordUnlock }: { onLandlordUnlock: () => void }) {
   const staff = caretakerStaff.filter(
     (entry) => entry.buildingId === activeProperty.id && entry.isActive,
   )
-  const [staffId, setStaffId] = useState<string | null>(staff[0]?.id ?? null)
+  const [staffId, setStaffId] = useState<string | null>(null)
   const [pin, setPin] = useState('')
   const [error, setError] = useState('')
+  const [verifying, setVerifying] = useState(false)
+  const [cooldown, setCooldown] = useState(0)
+  const activeStaffId = staff.some((entry) => entry.id === staffId)
+    ? staffId
+    : staff[0]?.id ?? null
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    if (cooldown <= 0) {
+      return
+    }
+
+    const timer = window.setTimeout(() => setCooldown((seconds) => seconds - 1), 1000)
+    return () => window.clearTimeout(timer)
+  }, [cooldown])
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    setError('')
 
-    if (staff.length > 0 && !staffId) {
+    if (cooldown > 0) {
+      setError(`Too many attempts. Try again in ${cooldown}s.`)
+      return
+    }
+
+    if (staff.length > 0 && !activeStaffId) {
       setError('Select your name from the team list.')
       return
     }
 
-    if (startCaretakerSession(staff.length > 0 ? staffId : null, pin)) {
+    const limit = checkRateLimit(`caretaker-pin:${activeProperty.id}`, 5, 60_000)
+
+    if (!limit.allowed) {
+      const seconds = Math.max(1, Math.ceil(limit.retryAfterMs / 1000))
+      setCooldown(seconds)
+      setError(`Too many attempts. Try again in ${seconds}s.`)
       setPin('')
-      setError('')
       return
+    }
+
+    setVerifying(true)
+
+    try {
+      // The PIN is checked by verify_caretaker_pin on the server; the client
+      // never holds a copy of it.
+      if (await startCaretakerSession(staff.length > 0 ? activeStaffId : null, pin)) {
+        setPin('')
+        setError('')
+        return
+      }
+    } finally {
+      setVerifying(false)
     }
 
     setError(
@@ -912,13 +959,18 @@ function CaretakerGate({ onLandlordUnlock }: { onLandlordUnlock: () => void }) {
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} className="mt-md space-y-md">
+      <form
+        onSubmit={(event) => {
+          void handleSubmit(event)
+        }}
+        className="mt-md space-y-md"
+      >
         {staff.length > 0 ? (
           <div>
             <p className="text-caption text-text-muted">Who is on duty?</p>
             <div className="mt-xs grid gap-xs">
               {staff.map((entry) => {
-                const isActive = staffId === entry.id
+                const isActive = activeStaffId === entry.id
 
                 return (
                   <button
@@ -983,10 +1035,10 @@ function CaretakerGate({ onLandlordUnlock }: { onLandlordUnlock: () => void }) {
         <Button
           type="submit"
           className="w-full"
-          disabled={pin.length !== 4}
+          disabled={pin.length !== 4 || verifying}
         >
           <KeyRound className="size-4" aria-hidden="true" />
-          Start Shift
+          {verifying ? 'Verifying…' : 'Start Shift'}
         </Button>
 
         <button
