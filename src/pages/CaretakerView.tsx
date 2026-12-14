@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   Building2,
@@ -15,10 +15,9 @@ import {
   KeyRound,
   Lock,
   MapPin,
-  Plus,
-  Receipt,
   RotateCcw,
   Trash2,
+  Wrench,
   X,
   Zap,
   ZoomIn,
@@ -26,10 +25,10 @@ import {
 } from 'lucide-react'
 import { Button } from '../components/Button'
 import { Breathing, PopIn } from '../components/AttentionSeekers'
-import { ExpenseFormModal } from '../components/ExpenseFormModal'
 import { MeterCameraModal } from '../components/MeterCameraModal'
 import { MeterPhotoLightbox } from '../components/MeterPhotoLightbox'
 import { MagneticButton } from '../components/MotionPrimitives'
+import { RapidMeterSheetModal } from '../components/RapidMeterSheetModal'
 import { SegmentedControl, type SegmentedOption } from '../components/SegmentedControl'
 import { StatusBadge } from '../components/StatusBadge'
 import { useKodi } from '../context/KodiContext'
@@ -39,15 +38,15 @@ import {
   formatCaptureTimestamp,
   isMobileCaptureDevice,
 } from '../lib/meterPhoto'
-import type {
-  ExpenseCategory,
-  MeterPhotoSource,
-  Unit,
-  UnitStatus,
-  UtilityType,
+import {
+  MAINTENANCE_CATEGORY_LABELS,
+  type MeterPhotoSource,
+  type Unit,
+  type UnitStatus,
+  type UtilityType,
 } from '../types/kodi'
 
-type FieldTab = 'meters' | 'expenses' | 'units'
+type FieldTab = 'meters' | 'repairs' | 'units'
 
 const utilityOptions: SegmentedOption<UtilityType>[] = [
   { value: 'water', label: 'Water (m³)', icon: Droplets },
@@ -55,23 +54,12 @@ const utilityOptions: SegmentedOption<UtilityType>[] = [
 ]
 
 const tabOptions: { value: FieldTab; label: string; icon: LucideIcon }[] = [
-  { value: 'meters', label: 'Meters', icon: Gauge },
-  { value: 'expenses', label: 'Expenses', icon: Receipt },
-  { value: 'units', label: 'Units', icon: House },
+  { value: 'meters', label: 'Meter Sheet', icon: Gauge },
+  { value: 'repairs', label: 'Repairs', icon: Wrench },
+  { value: 'units', label: 'Occupancy', icon: House },
 ]
 
 const pillSpring = { type: 'spring', stiffness: 420, damping: 34 } as const
-
-const expenseCategoryLabels: Record<ExpenseCategory, string> = {
-  utilities: 'Utilities',
-  repairs: 'Repairs',
-  security: 'Security',
-  management: 'Management',
-  salaries: 'Salaries',
-  garbage: 'Garbage',
-  taxes: 'Taxes',
-  other: 'Other',
-}
 
 const unitStatusOptions: {
   value: UnitStatus
@@ -587,79 +575,95 @@ function MetersPanel({
   )
 }
 
-function ExpensesPanel() {
-  const { activeProperty, expenses } = useKodi()
-  const [expenseModalOpen, setExpenseModalOpen] = useState(false)
-  const recentExpenses = expenses
-    .filter((expense) => expense.propertyId === activeProperty.id)
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .slice(0, 5)
+function RepairsQueuePanel() {
+  const { activeProperty, maintenanceTickets, updateMaintenanceTicket } = useKodi()
+  const [error, setError] = useState('')
+  const tickets = maintenanceTickets
+    .filter(
+      (ticket) => ticket.buildingId === activeProperty.id && ticket.status !== 'resolved',
+    )
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+
+  function handleUpdate(ticketId: string, status: 'in_progress' | 'resolved') {
+    setError('')
+
+    try {
+      updateMaintenanceTicket(ticketId, { status })
+    } catch (updateError) {
+      setError(
+        updateError instanceof Error ? updateError.message : 'Could not update the ticket.',
+      )
+    }
+  }
 
   return (
-    <div className="space-y-md">
-      <div className="pulse-box rounded-md border border-border bg-surface p-md shadow-card">
-        <div className="flex items-center gap-sm">
-          <span className="flex size-9 items-center justify-center rounded-md bg-warning/10 text-warning">
-            <Receipt className="size-4" aria-hidden="true" />
-          </span>
-          <div>
-            <h2 className="text-section text-primary">Field expenses</h2>
-            <p className="text-caption text-text-muted">Log petty cash and repairs on site.</p>
-          </div>
+    <div className="rounded-md border border-border bg-surface shadow-card">
+      <div className="flex items-center justify-between gap-sm border-b border-border p-md">
+        <div>
+          <h2 className="text-section text-primary">Open repairs queue</h2>
+          <p className="mt-xs text-caption text-text-muted">
+            {activeProperty.name} · tenant-reported issues awaiting action.
+          </p>
         </div>
-
-        <p className="mt-sm text-caption text-text-muted">
-          KPLC and water utility bills, garbage collection, repairs, caretaker and security
-          costs. Log against the whole building or a specific unit.
-        </p>
-
-        <Button onClick={() => setExpenseModalOpen(true)} className="mt-md w-full">
-          <Plus className="size-4" aria-hidden="true" />
-          Log Expense
-        </Button>
+        <StatusBadge tone={tickets.length > 0 ? 'warning' : 'success'}>
+          {tickets.length} open
+        </StatusBadge>
       </div>
 
-      <div className="pulse-box rounded-md border border-border bg-surface shadow-card">
-        <div className="flex items-center justify-between gap-sm border-b border-border p-md">
-          <h2 className="text-label text-primary">Recent expenses</h2>
-          <StatusBadge tone="neutral">{recentExpenses.length}</StatusBadge>
-        </div>
-        {recentExpenses.length > 0 ? (
-          <ul>
-            {recentExpenses.map((expense) => (
-              <li
-                key={expense.id}
-                className="flex items-start justify-between gap-sm border-b border-border p-md last:border-b-0"
-              >
+      {error ? <p className="px-md pt-sm text-caption text-danger">{error}</p> : null}
+
+      {tickets.length === 0 ? (
+        <p className="p-md text-caption text-text-muted">
+          No open repair tickets for this building. Resolved tickets stay in the landlord
+          audit trail.
+        </p>
+      ) : (
+        <ul>
+          {tickets.map((ticket) => (
+            <li key={ticket.id} className="border-b border-border p-md last:border-b-0">
+              <div className="flex flex-wrap items-start justify-between gap-sm">
                 <div className="min-w-0">
-                  <p className="truncate text-label text-text">{expense.description}</p>
-                  <p className="mt-xs break-words text-caption text-text-muted">
-                    {expenseCategoryLabels[expense.category]} ·{' '}
-                    {expense.unitNumber ? `Unit ${expense.unitNumber}` : 'Whole Building'} ·{' '}
-                    {formatDate(expense.date)}
+                  <p className="text-label text-text">
+                    Unit {ticket.unitCode} · {ticket.tenantName}
+                  </p>
+                  <p className="mt-xs text-caption text-text-muted">
+                    {MAINTENANCE_CATEGORY_LABELS[ticket.category]} · reported{' '}
+                    {formatDate(ticket.createdAt)}
                   </p>
                 </div>
-                <span className="shrink-0 font-mono text-amount tabular-nums text-text">
-                  {formatKes(expense.amount)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="p-md text-caption text-text-muted">
-            No expenses logged for this building yet.
-          </p>
-        )}
-      </div>
+                <StatusBadge tone={ticket.status === 'open' ? 'danger' : 'warning'}>
+                  {ticket.status === 'open' ? 'Open' : 'In Progress'}
+                </StatusBadge>
+              </div>
 
-      <AnimatePresence>
-        {expenseModalOpen ? (
-          <ExpenseFormModal
-            key="caretaker-expense-modal"
-            onClose={() => setExpenseModalOpen(false)}
-          />
-        ) : null}
-      </AnimatePresence>
+              <p className="mt-sm text-body text-text">{ticket.description}</p>
+
+              {ticket.photoUrl ? (
+                <img
+                  src={ticket.photoUrl}
+                  alt={`Repair photo for unit ${ticket.unitCode}`}
+                  className="mt-sm max-h-32 rounded-sm border border-border object-cover"
+                />
+              ) : null}
+
+              <div className="mt-sm flex flex-wrap gap-xs">
+                {ticket.status === 'open' ? (
+                  <Button
+                    variant="secondary"
+                    onClick={() => handleUpdate(ticket.id, 'in_progress')}
+                  >
+                    Start Repair
+                  </Button>
+                ) : null}
+                <Button onClick={() => handleUpdate(ticket.id, 'resolved')}>
+                  <CircleCheck className="size-3.5" aria-hidden="true" />
+                  Mark Resolved
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
@@ -860,6 +864,143 @@ function LandlordUnlockModal({ onClose }: { onClose: () => void }) {
   )
 }
 
+function CaretakerGate({ onLandlordUnlock }: { onLandlordUnlock: () => void }) {
+  const { activeProperty, caretakerStaff, startCaretakerSession } = useKodi()
+  const staff = caretakerStaff.filter(
+    (entry) => entry.buildingId === activeProperty.id && entry.isActive,
+  )
+  const [staffId, setStaffId] = useState<string | null>(staff[0]?.id ?? null)
+  const [pin, setPin] = useState('')
+  const [error, setError] = useState('')
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+
+    if (staff.length > 0 && !staffId) {
+      setError('Select your name from the team list.')
+      return
+    }
+
+    if (startCaretakerSession(staff.length > 0 ? staffId : null, pin)) {
+      setPin('')
+      setError('')
+      return
+    }
+
+    setError(
+      staff.length > 0
+        ? 'Incorrect PIN for the selected caretaker.'
+        : 'Incorrect PIN. Ask the landlord for the caretaker PIN.',
+    )
+    setPin('')
+  }
+
+  return (
+    <section className="pulse-box rounded-md border border-border bg-surface p-md shadow-card">
+      <div className="flex items-center gap-sm">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent-text">
+          <Lock className="size-5" aria-hidden="true" />
+        </span>
+        <div className="min-w-0">
+          <p className="text-caption uppercase tracking-wide text-primary">
+            Caretaker field access
+          </p>
+          <h2 className="mt-xs truncate text-section text-primary">{activeProperty.name}</h2>
+          <p className="text-caption text-text-muted">
+            Sign in so every field action is attributed to you.
+          </p>
+        </div>
+      </div>
+
+      <form onSubmit={handleSubmit} className="mt-md space-y-md">
+        {staff.length > 0 ? (
+          <div>
+            <p className="text-caption text-text-muted">Who is on duty?</p>
+            <div className="mt-xs grid gap-xs">
+              {staff.map((entry) => {
+                const isActive = staffId === entry.id
+
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      setStaffId(entry.id)
+                      setError('')
+                    }}
+                    className={`focus-ring flex items-center justify-between gap-sm rounded-md border px-sm py-xs text-left ${
+                      isActive
+                        ? 'border-primary bg-primary text-primary-contrast'
+                        : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
+                    }`}
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate text-label">{entry.fullName}</span>
+                      <span className="block text-caption opacity-80">
+                        {entry.phone ?? 'No phone on file'}
+                      </span>
+                    </span>
+                    {isActive ? <Check className="size-4 shrink-0" aria-hidden="true" /> : null}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ) : (
+          <p className="rounded-sm border border-border bg-background px-sm py-xs text-caption text-text-muted">
+            No named caretakers yet. Enter the landlord PIN to continue; add named staff from the
+            landlord dashboard&apos;s Caretaker Team.
+          </p>
+        )}
+
+        <div>
+          <label htmlFor="caretaker-gate-pin" className="text-caption text-text-muted">
+            4-digit PIN
+          </label>
+          <input
+            id="caretaker-gate-pin"
+            value={pin}
+            onChange={(event) => {
+              setPin(event.target.value.replace(/\D/g, '').slice(0, 4))
+              setError('')
+            }}
+            inputMode="numeric"
+            autoComplete="off"
+            maxLength={4}
+            placeholder="••••"
+            aria-invalid={Boolean(error)}
+            className={`focus-ring mt-xs w-full rounded-sm border bg-background px-sm py-sm text-center font-mono text-kpi tracking-[0.5em] text-text placeholder:text-text-muted ${
+              error
+                ? 'border-danger hover:border-danger focus-ring-danger'
+                : 'border-border hover:border-secondary/40'
+            }`}
+          />
+        </div>
+
+        {error ? <p className="text-caption text-danger">{error}</p> : null}
+
+        <Button
+          type="submit"
+          className="w-full"
+          disabled={pin.length !== 4}
+        >
+          <KeyRound className="size-4" aria-hidden="true" />
+          Start Shift
+        </Button>
+
+        <button
+          type="button"
+          onClick={onLandlordUnlock}
+          className="focus-ring w-full rounded-sm border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+        >
+          Landlord unlock instead
+        </button>
+      </form>
+    </section>
+  )
+}
+
 export function CaretakerView() {
   const {
     activeWorkspace,
@@ -869,14 +1010,19 @@ export function CaretakerView() {
     isSyncing,
     syncError,
     activeBuildingId,
+    caretakerLocked,
+    caretakerSession,
+    endCaretakerSession,
   } = useKodi()
   const [tab, setTab] = useState<FieldTab>('meters')
   const [utility, setUtility] = useState<UtilityType>('water')
   const [unlockOpen, setUnlockOpen] = useState(false)
+  const [rapidMeterOpen, setRapidMeterOpen] = useState(false)
   const [linkCopied, setLinkCopied] = useState(false)
+  const needsGate = caretakerLocked && !caretakerSession
 
   function handleCopyLink() {
-    const url = `${window.location.origin}/?mode=caretaker&building=${activeBuildingId}`
+    const url = `${window.location.origin}/?caretaker=${activeBuildingId}`
 
     if (!navigator.clipboard?.writeText) {
       return
@@ -946,6 +1092,12 @@ export function CaretakerView() {
               <Lock className="size-3" aria-hidden="true" />
               Field mode
             </StatusBadge>
+            {caretakerSession ? (
+              <StatusBadge tone="success">
+                <Check className="size-3" aria-hidden="true" />
+                {caretakerSession.fullName} on duty
+              </StatusBadge>
+            ) : null}
             <button
               type="button"
               onClick={handleCopyLink}
@@ -958,6 +1110,24 @@ export function CaretakerView() {
               )}
               {linkCopied ? 'Link Copied' : 'Copy Caretaker Link'}
             </button>
+            <button
+              type="button"
+              onClick={() => setRapidMeterOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
+            >
+              <Gauge className="size-3" aria-hidden="true" />
+              Rapid Meter Sheet
+            </button>
+            {caretakerSession ? (
+              <button
+                type="button"
+                onClick={endCaretakerSession}
+                className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+              >
+                <X className="size-3" aria-hidden="true" />
+                End shift
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => setUnlockOpen(true)}
@@ -979,54 +1149,64 @@ export function CaretakerView() {
         </header>
 
         <main className="flex-1 p-md">
-          {tab === 'meters' ? (
+          {needsGate ? (
+            <CaretakerGate onLandlordUnlock={() => setUnlockOpen(true)} />
+          ) : tab === 'meters' ? (
             <MetersPanel utility={utility} onUtilityChange={setUtility} />
-          ) : tab === 'expenses' ? (
-            <ExpensesPanel />
+          ) : tab === 'repairs' ? (
+            <RepairsQueuePanel />
           ) : (
             <UnitsPanel />
           )}
         </main>
 
-        <nav
-          aria-label="Caretaker sections"
-          className="sticky bottom-0 z-20 grid grid-cols-3 border-t border-border bg-surface sm:rounded-b-lg"
-        >
-          {tabOptions.map((option) => {
-            const Icon = option.icon
-            const isActive = tab === option.value
+        {needsGate ? null : (
+          <nav
+            aria-label="Caretaker sections"
+            className="sticky bottom-0 z-20 grid grid-cols-3 border-t border-border bg-surface sm:rounded-b-lg"
+          >
+            {tabOptions.map((option) => {
+              const Icon = option.icon
+              const isActive = tab === option.value
 
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-current={isActive ? 'page' : undefined}
-                onClick={() => setTab(option.value)}
-                className={`focus-ring relative flex flex-col items-center gap-xs border-t-2 px-sm py-sm text-caption ${
-                  isActive
-                    ? 'border-primary bg-accent-soft text-accent-text'
-                    : 'border-transparent text-text-muted hover:bg-surface-subtle hover:text-text'
-                }`}
-              >
-                {isActive ? (
-                  <motion.span
-                    layoutId="caretaker-bottom-nav-indicator"
-                    transition={pillSpring}
-                    aria-hidden="true"
-                    className="absolute inset-x-sm top-0 h-0.5 rounded-full bg-primary"
-                  />
-                ) : null}
-                <Icon className="size-5" aria-hidden="true" />
-                {option.label}
-              </button>
-            )
-          })}
-        </nav>
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => setTab(option.value)}
+                  className={`focus-ring relative flex flex-col items-center gap-xs border-t-2 px-sm py-sm text-caption ${
+                    isActive
+                      ? 'border-primary bg-accent-soft text-accent-text'
+                      : 'border-transparent text-text-muted hover:bg-surface-subtle hover:text-text'
+                  }`}
+                >
+                  {isActive ? (
+                    <motion.span
+                      layoutId="caretaker-bottom-nav-indicator"
+                      transition={pillSpring}
+                      aria-hidden="true"
+                      className="absolute inset-x-sm top-0 h-0.5 rounded-full bg-primary"
+                    />
+                  ) : null}
+                  <Icon className="size-5" aria-hidden="true" />
+                  {option.label}
+                </button>
+              )
+            })}
+          </nav>
+        )}
       </div>
 
       <AnimatePresence>
         {unlockOpen ? (
           <LandlordUnlockModal key="landlord-unlock" onClose={() => setUnlockOpen(false)} />
+        ) : null}
+        {rapidMeterOpen ? (
+          <RapidMeterSheetModal
+            key="caretaker-rapid-meter-sheet"
+            onClose={() => setRapidMeterOpen(false)}
+          />
         ) : null}
       </AnimatePresence>
     </div>

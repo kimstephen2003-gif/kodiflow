@@ -203,7 +203,7 @@ const matchKeyLabels: Record<MatchKey | 'manual', string> = {
 }
 
 export function SmsReconcilerModal({ onClose }: SmsReconcilerModalProps) {
-  const { activeProperty, payments, recordPayment } = useKodi()
+  const { activeProperty, payments, recordPayment, logAudit } = useKodi()
   const units = activeProperty.units
   const [rawText, setRawText] = useState('')
   const [rows, setRows] = useState<ReconcilerRow[]>([])
@@ -257,6 +257,7 @@ export function SmsReconcilerModal({ onClose }: SmsReconcilerModalProps) {
       payments.map((payment) => payment.reference.trim().toLowerCase()),
     )
     let posted = 0
+    let postedTotal = 0
     const nextRows = rows.map((row) => {
       if (row.posted || !row.unitId || row.amount <= 0) {
         return row
@@ -283,6 +284,7 @@ export function SmsReconcilerModal({ onClose }: SmsReconcilerModalProps) {
         })
         seenRefs.add(refKey)
         posted += 1
+        postedTotal += row.amount
         return { ...row, posted: true }
       } catch (error) {
         errors.push(
@@ -295,6 +297,16 @@ export function SmsReconcilerModal({ onClose }: SmsReconcilerModalProps) {
     setRows(nextRows)
     setPostedCount(posted)
     setPostErrors(errors)
+
+    if (posted > 0) {
+      logAudit({
+        buildingId: activeProperty.id,
+        actionType: 'sms_batch',
+        summary: `SMS reconciliation posted ${posted} ${
+          posted === 1 ? 'payment' : 'payments'
+        } totalling ${formatKes(postedTotal)}.`,
+      })
+    }
   }
 
   const postableCount = rows.filter(

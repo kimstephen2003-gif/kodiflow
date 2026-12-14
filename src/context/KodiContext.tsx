@@ -17,20 +17,26 @@ import {
   INITIAL_WORKSPACES,
 } from '../data/mockData'
 import { buildPropertyBilling, buildUnitBilling, isPaymentInCycle } from '../lib/billing'
-import { formatDate } from '../lib/format'
+import { formatDate, formatKes, formatNumber } from '../lib/format'
 import { supabase } from '../lib/supabase'
 import type {
+  AddCaretakerStaffInput,
   AddExpenseInput,
   AddPropertyInput,
   AddUnitInput,
+  AuditActionType,
+  AuditLogEntry,
   BillingCycleSummary,
   BillingMode,
   BulkUnitInput,
   BulkUnitResult,
+  CaretakerSession,
+  CaretakerStaff,
   CreateWorkspaceInput,
   CustomRecurringCharge,
   Expense,
   ExpenseCategory,
+  LogAuditInput,
   MaintenanceCategory,
   MaintenanceStatus,
   MaintenanceTicket,
@@ -42,6 +48,7 @@ import type {
   Property,
   PropertyBilling,
   PropertyMetrics,
+  RapidMeterReadingInput,
   RecordPaymentInput,
   Role,
   SettlementType,
@@ -78,6 +85,14 @@ export interface KodiContextValue {
   unlockLandlordAccess: (pin: string) => boolean
   caretakerPin: string
   updateCaretakerPin: (pin: string) => void
+  caretakerStaff: CaretakerStaff[]
+  addCaretakerStaff: (input: AddCaretakerStaffInput) => CaretakerStaff
+  setCaretakerStaffActive: (staffId: string, isActive: boolean) => void
+  caretakerSession: CaretakerSession | null
+  startCaretakerSession: (staffId: string | null, pin: string) => boolean
+  endCaretakerSession: () => void
+  auditLog: AuditLogEntry[]
+  logAudit: (input: LogAuditInput) => AuditLogEntry
   activeBuildingId: string
   theme: Theme
   toggleTheme: () => void
@@ -117,6 +132,7 @@ export interface KodiContextValue {
   previewBillingCycle: () => BillingCycleSummary
   startNewBillingCycle: () => Promise<BillingCycleSummary>
   submitMeterReading: (input: SubmitMeterReadingInput) => void
+  saveRapidMeterReadings: (entries: RapidMeterReadingInput[]) => number
   meterPhotos: MeterPhotoMap
   getMeterPhoto: (unitId: string, utility: UtilityType) => MeterPhotoProof | null
   saveMeterPhoto: (unitId: string, utility: UtilityType, photo: MeterPhotoProof) => void
@@ -154,6 +170,41 @@ const KodiContext = createContext<KodiContextValue | null>(null)
 
 function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function isUuid(value: string): boolean {
+  return UUID_PATTERN.test(value)
+}
+
+// Postgres uuid columns reject prefixed ids like "ticket-...", so rows written
+// to maintenance_tickets, payments, caretaker_staff and activity_audit_logs
+// always use RFC-4122 v4 ids.
+function createUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+
+  const bytes = new Uint8Array(16)
+
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256)
+    }
+  }
+
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(
+    16,
+    20,
+  )}-${hex.slice(20)}`
 }
 
 function slugify(value: string): string {
@@ -264,7 +315,7 @@ function readInitialLockState(): boolean {
 
   const params = new URLSearchParams(window.location.search)
 
-  if (params.get('mode') === 'caretaker') {
+  if (params.get('mode') === 'caretaker' || params.get('caretaker')) {
     return true
   }
 
@@ -297,7 +348,7 @@ function readInitialBuildingId(): string | null {
   }
 
   const params = new URLSearchParams(window.location.search)
-  return params.get('building')
+  return params.get('caretaker') ?? params.get('building')
 }
 
 function readInitialTenantPortalRequest(): TenantPortalRequest | null {
@@ -764,6 +815,28 @@ interface MaintenanceTicketRow {
   resolved_at: string | null
 }
 
+interface CaretakerStaffRow {
+  id: string
+  property_id: string
+  full_name: string
+  phone: string | null
+  access_pin: string | null
+  is_active: boolean | null
+  created_at: string | null
+}
+
+interface AuditLogRow {
+  id: string
+  property_id: string
+  unit_id: string | null
+  unit_code: string | null
+  actor_name: string | null
+  actor_role: string | null
+  action_type: string | null
+  summary: string
+  created_at: string | null
+}
+
 const UNIT_STATUSES: UnitStatus[] = ['occupied', 'vacant', 'maintenance']
 const PAYMENT_METHODS: PaymentMethod[] = ['M-Pesa', 'Bank Transfer', 'Cash']
 const EXPENSE_CATEGORIES: ExpenseCategory[] = [
@@ -1004,6 +1077,48 @@ function rowToMaintenanceTicket(row: MaintenanceTicketRow): MaintenanceTicket {
   }
 }
 
+const AUDIT_ACTION_TYPES: AuditActionType[] = [
+  'meter_reading',
+  'repair',
+  'payment',
+  'sms_batch',
+  'unit_update',
+  'move_out',
+  'caretaker',
+]
+
+function normalizeAuditActionType(value: string | null): AuditActionType {
+  return AUDIT_ACTION_TYPES.includes(value as AuditActionType)
+    ? (value as AuditActionType)
+    : 'unit_update'
+}
+
+function rowToCaretakerStaff(row: CaretakerStaffRow): CaretakerStaff {
+  return {
+    id: row.id,
+    buildingId: row.property_id,
+    fullName: row.full_name,
+    phone: row.phone ?? undefined,
+    accessPin: row.access_pin ?? '',
+    isActive: row.is_active ?? true,
+    createdAt: row.created_at ?? new Date().toISOString(),
+  }
+}
+
+function rowToAuditLog(row: AuditLogRow): AuditLogEntry {
+  return {
+    id: row.id,
+    buildingId: row.property_id,
+    unitId: row.unit_id ?? undefined,
+    unitCode: row.unit_code ?? undefined,
+    actorName: row.actor_name ?? 'Unknown',
+    actorRole: row.actor_role === 'caretaker' ? 'caretaker' : 'landlord',
+    actionType: normalizeAuditActionType(row.action_type),
+    summary: row.summary,
+    createdAt: row.created_at ?? new Date().toISOString(),
+  }
+}
+
 function rowsToWorkspaces(
   accounts: OwnerAccountRow[],
   properties: PropertyRow[],
@@ -1050,6 +1165,8 @@ interface CloudSnapshot {
   payments: Payment[]
   expenses: Expense[]
   maintenanceTickets?: MaintenanceTicket[]
+  caretakerStaff?: CaretakerStaff[]
+  auditLog?: AuditLogEntry[]
 }
 
 interface SeedUnit {
@@ -1292,19 +1409,40 @@ async function fetchCloudSnapshot(
   let expenseRows: ExpenseRow[] = []
   let maintenanceRows: MaintenanceTicketRow[] = []
   let maintenanceLoaded = false
+  let caretakerRows: CaretakerStaffRow[] = []
+  let caretakerLoaded = false
+  let auditRows: AuditLogRow[] = []
+  let auditLoaded = false
 
   if (propertyIds.length > 0) {
-    const [unitsResult, paymentsResult, expensesResult, maintenanceResult] =
-      await Promise.all([
-        client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
-        client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
-        client.from('expenses').select('*').in('property_id', propertyIds).order('spent_at'),
-        client
-          .from('maintenance_tickets')
-          .select('*')
-          .in('property_id', propertyIds)
-          .order('created_at', { ascending: false }),
-      ])
+    const [
+      unitsResult,
+      paymentsResult,
+      expensesResult,
+      maintenanceResult,
+      caretakerResult,
+      auditResult,
+    ] = await Promise.all([
+      client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
+      client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
+      client.from('expenses').select('*').in('property_id', propertyIds).order('spent_at'),
+      client
+        .from('maintenance_tickets')
+        .select('*')
+        .in('property_id', propertyIds)
+        .order('created_at', { ascending: false }),
+      client
+        .from('caretaker_staff')
+        .select('*')
+        .in('property_id', propertyIds)
+        .order('created_at', { ascending: true }),
+      client
+        .from('activity_audit_logs')
+        .select('*')
+        .in('property_id', propertyIds)
+        .order('created_at', { ascending: false })
+        .limit(500),
+    ])
 
     if (unitsResult.error) {
       throw new Error(unitsResult.error.message)
@@ -1322,10 +1460,21 @@ async function fetchCloudSnapshot(
     paymentRows = (paymentsResult.data ?? []) as PaymentRow[]
     expenseRows = (expensesResult.data ?? []) as ExpenseRow[]
 
-    // The maintenance table ships as a migration: fall back to local state until it exists.
+    // The maintenance, caretaker and audit tables ship as migrations: fall
+    // back to local state until they exist.
     if (!maintenanceResult.error) {
       maintenanceRows = (maintenanceResult.data ?? []) as MaintenanceTicketRow[]
       maintenanceLoaded = true
+    }
+
+    if (!caretakerResult.error) {
+      caretakerRows = (caretakerResult.data ?? []) as CaretakerStaffRow[]
+      caretakerLoaded = true
+    }
+
+    if (!auditResult.error) {
+      auditRows = (auditResult.data ?? []) as AuditLogRow[]
+      auditLoaded = true
     }
   }
 
@@ -1336,6 +1485,8 @@ async function fetchCloudSnapshot(
     maintenanceTickets: maintenanceLoaded
       ? maintenanceRows.map(rowToMaintenanceTicket)
       : undefined,
+    caretakerStaff: caretakerLoaded ? caretakerRows.map(rowToCaretakerStaff) : undefined,
+    auditLog: auditLoaded ? auditRows.map(rowToAuditLog) : undefined,
   }
 }
 
@@ -1453,6 +1604,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>(
     INITIAL_MAINTENANCE_TICKETS,
   )
+  const [caretakerStaff, setCaretakerStaff] = useState<CaretakerStaff[]>([])
+  const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([])
+  const [caretakerSessionState, setCaretakerSessionState] = useState<
+    (CaretakerSession & { buildingId: string }) | null
+  >(null)
   const [tenantPortal, setTenantPortal] = useState<TenantPortalRequest | null>(
     readInitialTenantPortalRequest,
   )
@@ -1466,6 +1622,17 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState(INITIAL_WORKSPACES[0].id)
   const [activePropertyId, setActivePropertyId] = useState(
     INITIAL_WORKSPACES[0].properties[0].id,
+  )
+  // A caretaker session belongs to one building; switching buildings ends it.
+  const caretakerSession = useMemo<CaretakerSession | null>(
+    () =>
+      caretakerSessionState && caretakerSessionState.buildingId === activePropertyId
+        ? {
+            staffId: caretakerSessionState.staffId,
+            fullName: caretakerSessionState.fullName,
+          }
+        : null,
+    [activePropertyId, caretakerSessionState],
   )
   const [session, setSession] = useState<Session | null>(null)
   const [user, setUser] = useState<User | null>(null)
@@ -1604,6 +1771,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setMaintenanceTickets(
       clearedPortfolioRef.current ? [] : INITIAL_MAINTENANCE_TICKETS,
     )
+    setCaretakerStaff([])
+    setAuditLog([])
+    setCaretakerSessionState(null)
     setOpeningArrears(clearedPortfolioRef.current ? {} : INITIAL_OPENING_ARREARS)
     setActiveWorkspaceId(clearedPortfolioRef.current ? '' : INITIAL_WORKSPACES[0].id)
     setActivePropertyId(
@@ -1662,6 +1832,14 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
         if (snapshot.maintenanceTickets) {
           setMaintenanceTickets(snapshot.maintenanceTickets)
+        }
+
+        if (snapshot.caretakerStaff) {
+          setCaretakerStaff(snapshot.caretakerStaff)
+        }
+
+        if (snapshot.auditLog) {
+          setAuditLog(snapshot.auditLog)
         }
 
         setOpeningArrears({})
@@ -1881,10 +2059,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const lockToCaretakerMode = useCallback(() => {
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href)
-      url.searchParams.set('mode', 'caretaker')
+      url.searchParams.delete('mode')
+      url.searchParams.delete('building')
 
       if (activePropertyId) {
-        url.searchParams.set('building', activePropertyId)
+        url.searchParams.set('caretaker', activePropertyId)
       }
 
       window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
@@ -1904,9 +2083,14 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       if (typeof window !== 'undefined') {
         const url = new URL(window.location.href)
 
-        if (url.searchParams.has('mode') || url.searchParams.has('building')) {
+        if (
+          url.searchParams.has('mode') ||
+          url.searchParams.has('building') ||
+          url.searchParams.has('caretaker')
+        ) {
           url.searchParams.delete('mode')
           url.searchParams.delete('building')
+          url.searchParams.delete('caretaker')
           window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
         }
       }
@@ -1928,6 +2112,217 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
     setCaretakerPin(normalized)
     persistCaretakerPin(normalized)
+  }, [])
+
+  const logAudit = useCallback(
+    (input: LogAuditInput): AuditLogEntry => {
+      const entry: AuditLogEntry = {
+        id: createUuid(),
+        buildingId: input.buildingId ?? activeProperty.id,
+        unitId: input.unitId,
+        unitCode: input.unitCode,
+        actorName:
+          input.actorName ??
+          caretakerSession?.fullName ??
+          (caretakerLocked ? 'Caretaker' : activeWorkspace.ownerName),
+        actorRole:
+          input.actorRole ??
+          (caretakerSession || caretakerLocked ? 'caretaker' : 'landlord'),
+        actionType: input.actionType,
+        summary: input.summary,
+        createdAt: new Date().toISOString(),
+      }
+
+      setAuditLog((current) => [entry, ...current].slice(0, 500))
+
+      if (supabase && user) {
+        const client = supabase
+        const userId = user.id
+
+        void (async () => {
+          const { error } = await client.from('activity_audit_logs').insert({
+            id: entry.id,
+            user_id: userId,
+            property_id: entry.buildingId,
+            unit_id: entry.unitId ?? null,
+            unit_code: entry.unitCode ?? null,
+            actor_name: entry.actorName,
+            actor_role: entry.actorRole,
+            action_type: entry.actionType,
+            summary: entry.summary,
+            created_at: entry.createdAt,
+          })
+
+          if (error && !isMissingTableError(error.message)) {
+            setSyncError(`Audit entry could not be saved: ${error.message}`)
+          }
+        })()
+      }
+
+      return entry
+    },
+    [
+      activeProperty.id,
+      activeWorkspace.ownerName,
+      caretakerLocked,
+      caretakerSession,
+      user,
+    ],
+  )
+
+  const addCaretakerStaff = useCallback(
+    (input: AddCaretakerStaffInput): CaretakerStaff => {
+      const fullName = input.fullName.trim()
+      const accessPin = normalizePin(input.accessPin)
+
+      if (!fullName) {
+        throw new Error('Caretaker name is required.')
+      }
+
+      if (!accessPin) {
+        throw new Error('The caretaker PIN must be exactly 4 digits.')
+      }
+
+      if (!activeProperty.id) {
+        throw new Error('Select a building before adding a caretaker.')
+      }
+
+      const staff: CaretakerStaff = {
+        id: createUuid(),
+        buildingId: activeProperty.id,
+        fullName,
+        phone: input.phone?.trim() || undefined,
+        accessPin,
+        isActive: true,
+        createdAt: new Date().toISOString(),
+      }
+
+      setCaretakerStaff((current) => [...current, staff])
+
+      if (supabase && user) {
+        const client = supabase
+        const userId = user.id
+
+        void (async () => {
+          const { error } = await client.from('caretaker_staff').insert({
+            id: staff.id,
+            user_id: userId,
+            property_id: staff.buildingId,
+            full_name: staff.fullName,
+            phone: staff.phone ?? null,
+            access_pin: staff.accessPin,
+            is_active: staff.isActive,
+            created_at: staff.createdAt,
+          })
+
+          if (error && !isMissingTableError(error.message)) {
+            setCaretakerStaff((current) => current.filter((entry) => entry.id !== staff.id))
+            setSyncError(`Caretaker could not be saved: ${error.message}`)
+          }
+        })()
+      }
+
+      logAudit({
+        buildingId: staff.buildingId,
+        actionType: 'caretaker',
+        summary: `Caretaker ${staff.fullName} added to the team.`,
+      })
+
+      return staff
+    },
+    [activeProperty.id, logAudit, user],
+  )
+
+  const setCaretakerStaffActive = useCallback(
+    (staffId: string, isActive: boolean) => {
+      const target = caretakerStaff.find((entry) => entry.id === staffId)
+
+      if (!target) {
+        return
+      }
+
+      setCaretakerStaff((current) =>
+        current.map((entry) => (entry.id === staffId ? { ...entry, isActive } : entry)),
+      )
+
+      if (caretakerSession?.staffId === staffId && !isActive) {
+        setCaretakerSessionState(null)
+      }
+
+      if (supabase && user) {
+        const client = supabase
+
+        void (async () => {
+          const { error } = await client
+            .from('caretaker_staff')
+            .update({ is_active: isActive })
+            .eq('id', staffId)
+
+          if (error && !isMissingTableError(error.message)) {
+            setCaretakerStaff((current) =>
+              current.map((entry) =>
+                entry.id === staffId ? { ...entry, isActive: target.isActive } : entry,
+              ),
+            )
+            setSyncError(`Caretaker could not be updated: ${error.message}`)
+          }
+        })()
+      }
+
+      logAudit({
+        buildingId: target.buildingId,
+        actionType: 'caretaker',
+        summary: `Caretaker ${target.fullName} ${isActive ? 'reactivated' : 'deactivated'}.`,
+      })
+    },
+    [caretakerSession?.staffId, caretakerStaff, logAudit, user],
+  )
+
+  const startCaretakerSession = useCallback(
+    (staffId: string | null, pin: string): boolean => {
+      const normalized = normalizePin(pin)
+
+      if (!normalized) {
+        return false
+      }
+
+      const activeStaff = caretakerStaff.filter(
+        (entry) => entry.buildingId === activeProperty.id && entry.isActive,
+      )
+
+      if (activeStaff.length > 0) {
+        const staff = staffId
+          ? activeStaff.find((entry) => entry.id === staffId)
+          : null
+
+        if (!staff || staff.accessPin !== normalized) {
+          return false
+        }
+
+        setCaretakerSessionState({
+          staffId: staff.id,
+          fullName: staff.fullName,
+          buildingId: activeProperty.id,
+        })
+        return true
+      }
+
+      if (normalized !== caretakerPin) {
+        return false
+      }
+
+      setCaretakerSessionState({
+        staffId: null,
+        fullName: 'Caretaker',
+        buildingId: activeProperty.id,
+      })
+      return true
+    },
+    [activeProperty.id, caretakerPin, caretakerStaff],
+  )
+
+  const endCaretakerSession = useCallback(() => {
+    setCaretakerSessionState(null)
   }, [])
 
   const openAuthModal = useCallback((mode: AuthMode = 'signin') => {
@@ -2127,7 +2522,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       }
 
       const payment: Payment = {
-        id: createId('pay'),
+        id: createUuid(),
         unitId: input.unitId,
         amount,
         reference,
@@ -2138,6 +2533,16 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       const previousPayments = payments
 
       setPayments((current) => [...current, payment])
+
+      const paymentProperty = findProperty(workspaces, unit.id)
+
+      logAudit({
+        buildingId: paymentProperty?.id ?? activeProperty.id,
+        unitId: unit.id,
+        unitCode: unit.unitNumber,
+        actionType: 'payment',
+        summary: `Payment ${formatKes(payment.amount)} (${payment.method} · ${payment.reference}) recorded for Unit ${unit.unitNumber}.`,
+      })
 
       // Tenants pay without an owner account, so this must not depend on a
       // session. The database trigger fills user_id from the unit's building.
@@ -2202,7 +2607,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       return { ...payment, saved }
     },
-    [activeWorkspace.ownerName, payments, user, workspaces],
+    [activeProperty.id, activeWorkspace.ownerName, logAudit, payments, user, workspaces],
   )
 
   const deletePayment = useCallback(
@@ -2326,6 +2731,131 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       }
     },
     [user, workspaces],
+  )
+
+  const saveRapidMeterReadings = useCallback(
+    (entries: RapidMeterReadingInput[]): number => {
+      const prepared = entries
+        .map((entry) => {
+          const unit = findUnit(workspaces, entry.unitId)
+
+          if (!unit) {
+            throw new Error('Unit not found.')
+          }
+
+          if (entry.water !== undefined) {
+            if (!Number.isFinite(entry.water) || entry.water < 0) {
+              throw new Error(`Unit ${unit.unitNumber}: enter a valid water reading.`)
+            }
+
+            if (entry.water < unit.waterMeterPrevious) {
+              throw new Error(
+                `Unit ${unit.unitNumber}: Cannot be less than prior reading.`,
+              )
+            }
+          }
+
+          if (entry.electricity !== undefined) {
+            if (!Number.isFinite(entry.electricity) || entry.electricity < 0) {
+              throw new Error(`Unit ${unit.unitNumber}: enter a valid KPLC reading.`)
+            }
+
+            if (entry.electricity < unit.electricityMeterPrevious) {
+              throw new Error(
+                `Unit ${unit.unitNumber}: Cannot be less than prior reading.`,
+              )
+            }
+          }
+
+          return { entry, unit }
+        })
+        .filter(
+          ({ entry, unit }) =>
+            (entry.water !== undefined && entry.water !== unit.waterMeterCurrent) ||
+            (entry.electricity !== undefined &&
+              entry.electricity !== unit.electricityMeterCurrent),
+        )
+
+      if (prepared.length === 0) {
+        throw new Error('Enter at least one new reading before saving.')
+      }
+
+      const readingAt = new Date().toISOString()
+      const previousWorkspaces = workspaces
+
+      setWorkspaces((current) => {
+        let next = current
+
+        for (const { entry } of prepared) {
+          next = updateUnit(next, entry.unitId, (unit) => ({
+            ...unit,
+            waterMeterCurrent: entry.water ?? unit.waterMeterCurrent,
+            electricityMeterCurrent:
+              entry.electricity ?? unit.electricityMeterCurrent,
+            meterReadingAt: readingAt,
+          }))
+        }
+
+        return next
+      })
+
+      if (supabase && user) {
+        const client = supabase
+
+        void (async () => {
+          for (const { entry, unit } of prepared) {
+            const { error } = await client
+              .from('units')
+              .update({
+                water_meter_current: entry.water ?? unit.waterMeterCurrent,
+                electricity_meter_current:
+                  entry.electricity ?? unit.electricityMeterCurrent,
+                meter_reading_at: readingAt,
+                status: unit.status,
+              })
+              .eq('id', unit.id)
+
+            if (error) {
+              setWorkspaces(previousWorkspaces)
+              setSyncError(`Meter readings could not be saved: ${error.message}`)
+              return
+            }
+          }
+        })()
+      }
+
+      const waterTotal = prepared.reduce(
+        (sum, { entry, unit }) =>
+          sum +
+          (entry.water !== undefined && entry.water !== unit.waterMeterCurrent
+            ? entry.water - unit.waterMeterPrevious
+            : 0),
+        0,
+      )
+      const powerTotal = prepared.reduce(
+        (sum, { entry, unit }) =>
+          sum +
+          (entry.electricity !== undefined &&
+          entry.electricity !== unit.electricityMeterCurrent
+            ? entry.electricity - unit.electricityMeterPrevious
+            : 0),
+        0,
+      )
+      const floorCount = new Set(prepared.map(({ unit }) => unit.floor)).size
+
+      logAudit({
+        buildingId: activeProperty.id,
+        actionType: 'meter_reading',
+        summary: `Rapid meter sheet saved for ${prepared.length} ${
+          prepared.length === 1 ? 'unit' : 'units'
+        } across ${floorCount} ${floorCount === 1 ? 'floor' : 'floors'} · water ${formatNumber(
+          waterTotal,
+        )} m³ · KPLC ${formatNumber(powerTotal)} kWh.`,
+      })
+
+      return prepared.length
+    },
+    [activeProperty.id, logAudit, user, workspaces],
   )
 
   const getMeterPhoto = useCallback(
@@ -2471,7 +3001,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       }
 
       const ticket: MaintenanceTicket = {
-        id: createId('ticket'),
+        id: createUuid(),
         buildingId: input.buildingId,
         unitId: input.unitId,
         unitCode: input.unitCode,
@@ -2536,8 +3066,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           : input.status === 'open'
             ? undefined
             : existing.resolvedAt
+      const needsFreshId = !isUuid(existing.id)
+      const nextId = needsFreshId ? createUuid() : existing.id
       const patched: MaintenanceTicket = {
         ...existing,
+        id: nextId,
         status: input.status,
         repairCost,
         resolvedAt,
@@ -2549,16 +3082,33 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       if (supabase && user) {
         const client = supabase
+        const userId = user.id
 
         void (async () => {
-          const { error } = await client
-            .from('maintenance_tickets')
-            .update({
-              status: patched.status,
-              repair_cost: patched.repairCost ?? null,
-              resolved_at: patched.resolvedAt ?? null,
-            })
-            .eq('id', ticketId)
+          const { error } = needsFreshId
+            ? await client.from('maintenance_tickets').upsert({
+                id: nextId,
+                user_id: userId,
+                property_id: patched.buildingId,
+                unit_id: patched.unitId || null,
+                unit_code: patched.unitCode,
+                tenant_name: patched.tenantName,
+                category: patched.category,
+                description: patched.description,
+                photo_url: patched.photoUrl ?? null,
+                status: patched.status,
+                repair_cost: patched.repairCost ?? null,
+                created_at: patched.createdAt,
+                resolved_at: patched.resolvedAt ?? null,
+              })
+            : await client
+                .from('maintenance_tickets')
+                .update({
+                  status: patched.status,
+                  repair_cost: patched.repairCost ?? null,
+                  resolved_at: patched.resolvedAt ?? null,
+                })
+                .eq('id', ticketId)
 
           if (error && !isMissingTableError(error.message)) {
             setSyncError(
@@ -2567,21 +3117,46 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           }
         })()
       }
+
+      logAudit({
+        buildingId: patched.buildingId,
+        unitId: patched.unitId || undefined,
+        unitCode: patched.unitCode,
+        actionType: 'repair',
+        summary: `Repair ticket for Unit ${patched.unitCode} set to ${patched.status}${
+          patched.repairCost ? ` · cost ${formatKes(patched.repairCost)}` : ''
+        }.`,
+      })
     },
-    [maintenanceTickets, user],
+    [logAudit, maintenanceTickets, user],
   )
 
-  const updateUnitStatus = useCallback((unitId: string, status: UnitStatus) => {
-    setWorkspaces((current) =>
-      updateUnit(current, unitId, (unit) => ({
-        ...unit,
-        status,
-        tenantName: status === 'occupied' ? unit.tenantName : null,
-        tenantPhone: status === 'occupied' ? unit.tenantPhone : null,
-        moveInDate: status === 'occupied' ? unit.moveInDate : null,
-      })),
-    )
-  }, [])
+  const updateUnitStatus = useCallback(
+    (unitId: string, status: UnitStatus) => {
+      const target = findUnit(workspaces, unitId)
+
+      setWorkspaces((current) =>
+        updateUnit(current, unitId, (unit) => ({
+          ...unit,
+          status,
+          tenantName: status === 'occupied' ? unit.tenantName : null,
+          tenantPhone: status === 'occupied' ? unit.tenantPhone : null,
+          moveInDate: status === 'occupied' ? unit.moveInDate : null,
+        })),
+      )
+
+      if (target && target.status !== status) {
+        logAudit({
+          buildingId: findPropertyId(workspaces, unitId) ?? activeProperty.id,
+          unitId,
+          unitCode: target.unitNumber,
+          actionType: 'unit_update',
+          summary: `Unit ${target.unitNumber} occupancy set to ${status}.`,
+        })
+      }
+    },
+    [activeProperty.id, logAudit, workspaces],
+  )
 
   const createWorkspace = useCallback(
     (
@@ -3374,6 +3949,49 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       setWorkspaces((current) => updateUnit(current, unitId, () => patched))
 
+      const changes: string[] = []
+
+      if (existing.unitNumber !== patched.unitNumber) {
+        changes.push(`unit code ${existing.unitNumber} → ${patched.unitNumber}`)
+      }
+
+      if (existing.status !== patched.status) {
+        changes.push(`status ${existing.status} → ${patched.status}`)
+      }
+
+      if (existing.tenantName !== patched.tenantName) {
+        changes.push(
+          `tenant ${existing.tenantName ?? 'none'} → ${patched.tenantName ?? 'none'}`,
+        )
+      }
+
+      if (existing.rentAmount !== patched.rentAmount) {
+        changes.push(
+          `rent ${formatKes(existing.rentAmount)} → ${formatKes(patched.rentAmount)}`,
+        )
+      }
+
+      if (
+        existing.waterMeterCurrent !== patched.waterMeterCurrent ||
+        existing.electricityMeterCurrent !== patched.electricityMeterCurrent
+      ) {
+        changes.push('meter baselines updated')
+      }
+
+      if (existing.openingBalance !== patched.openingBalance) {
+        changes.push('opening balance updated')
+      }
+
+      logAudit({
+        buildingId: propertyWithUnit?.id ?? activeProperty.id,
+        unitId,
+        unitCode: patched.unitNumber,
+        actionType: 'unit_update',
+        summary: `Unit ${patched.unitNumber} updated: ${
+          changes.length > 0 ? changes.join('; ') : 'details saved'
+        }.`,
+      })
+
       if (supabase && user) {
         const client = supabase
 
@@ -3411,7 +4029,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         })()
       }
     },
-    [user, workspaces],
+    [activeProperty.id, logAudit, user, workspaces],
   )
 
   const vacateUnit = useCallback(
@@ -3505,7 +4123,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         openingBalance: 0,
       }
       const ledgerPayment: Payment = {
-        id: createId('pay'),
+        id: createUuid(),
         unitId,
         amount: netSettlement < 0 ? roundMoney(-netSettlement) : 0,
         reference: clearanceReference,
@@ -3585,9 +4203,27 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         })()
       }
 
+      logAudit({
+        buildingId: findPropertyId(workspaces, unitId) ?? activeProperty.id,
+        unitId,
+        unitCode: existing.unitNumber,
+        actionType: 'move_out',
+        summary: `Unit ${existing.unitNumber} vacated (${tenantName}) · clearance ${clearanceReference} · net settlement ${formatKes(
+          Math.abs(netSettlement),
+        )} ${netSettlement >= 0 ? 'refunded' : 'due'}.`,
+      })
+
       return result
     },
-    [activeWorkspace.ownerName, openingArrears, payments, user, workspaces],
+    [
+      activeProperty.id,
+      activeWorkspace.ownerName,
+      logAudit,
+      openingArrears,
+      payments,
+      user,
+      workspaces,
+    ],
   )
 
   const deleteUnitById = useCallback(
@@ -3854,6 +4490,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setPayments([])
       setExpenses([])
       setMaintenanceTickets([])
+      setCaretakerStaff([])
+      setAuditLog([])
+      setCaretakerSessionState(null)
       setOpeningArrears({})
       setActiveWorkspaceId('')
       setActivePropertyId('')
@@ -3877,20 +4516,30 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     const propertyIds = ((propertyData ?? []) as { id: string }[]).map((row) => row.id)
 
     if (propertyIds.length > 0) {
-      const [unitsResult, paymentsResult, expensesResult, maintenanceResult] =
-        await Promise.all([
-          client.from('units').delete().in('property_id', propertyIds),
-          client.from('payments').delete().in('property_id', propertyIds),
-          client.from('expenses').delete().in('property_id', propertyIds),
-          client.from('maintenance_tickets').delete().in('property_id', propertyIds),
-        ])
+      const [
+        unitsResult,
+        paymentsResult,
+        expensesResult,
+        maintenanceResult,
+        caretakerResult,
+        auditResult,
+      ] = await Promise.all([
+        client.from('units').delete().in('property_id', propertyIds),
+        client.from('payments').delete().in('property_id', propertyIds),
+        client.from('expenses').delete().in('property_id', propertyIds),
+        client.from('maintenance_tickets').delete().in('property_id', propertyIds),
+        client.from('caretaker_staff').delete().in('property_id', propertyIds),
+        client.from('activity_audit_logs').delete().in('property_id', propertyIds),
+      ])
+      const missingTableError = (error: { message: string } | null) =>
+        error && !isMissingTableError(error.message) ? error : null
       const cleanupError =
         unitsResult.error ??
         paymentsResult.error ??
         expensesResult.error ??
-        (maintenanceResult.error && !isMissingTableError(maintenanceResult.error.message)
-          ? maintenanceResult.error
-          : null)
+        missingTableError(maintenanceResult.error) ??
+        missingTableError(caretakerResult.error) ??
+        missingTableError(auditResult.error)
 
       if (cleanupError) {
         setSyncError(`Workspace could not be reset: ${cleanupError.message}`)
@@ -3924,6 +4573,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setPayments([])
     setExpenses([])
     setMaintenanceTickets([])
+    setCaretakerStaff([])
+    setAuditLog([])
+    setCaretakerSessionState(null)
     setOpeningArrears({})
     setActiveWorkspaceId('')
     setActivePropertyId('')
@@ -3941,6 +4593,14 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     unlockLandlordAccess,
     caretakerPin,
     updateCaretakerPin,
+    caretakerStaff,
+    addCaretakerStaff,
+    setCaretakerStaffActive,
+    caretakerSession,
+    startCaretakerSession,
+    endCaretakerSession,
+    auditLog,
+    logAudit,
     activeBuildingId: activeProperty.id,
     theme,
     toggleTheme,
@@ -3975,6 +4635,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     previewBillingCycle,
     startNewBillingCycle,
     submitMeterReading,
+    saveRapidMeterReadings,
     meterPhotos,
     getMeterPhoto,
     saveMeterPhoto,

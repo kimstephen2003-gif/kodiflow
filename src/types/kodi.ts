@@ -53,6 +53,64 @@ export interface SubmitMaintenanceTicketInput {
   photoUrl?: string
 }
 
+export interface CaretakerStaff {
+  id: string
+  buildingId: string
+  fullName: string
+  phone?: string
+  accessPin: string
+  isActive: boolean
+  createdAt: string
+}
+
+export interface AddCaretakerStaffInput {
+  fullName: string
+  phone?: string
+  accessPin: string
+}
+
+export interface CaretakerSession {
+  staffId: string | null
+  fullName: string
+}
+
+export type AuditActionType =
+  | 'meter_reading'
+  | 'repair'
+  | 'payment'
+  | 'sms_batch'
+  | 'unit_update'
+  | 'move_out'
+  | 'caretaker'
+
+export interface AuditLogEntry {
+  id: string
+  buildingId: string
+  unitId?: string
+  unitCode?: string
+  actorName: string
+  actorRole: 'landlord' | 'caretaker'
+  actionType: AuditActionType
+  summary: string
+  createdAt: string
+}
+
+export interface LogAuditInput {
+  buildingId?: string
+  unitId?: string
+  unitCode?: string
+  actionType: AuditActionType
+  summary: string
+  actorName?: string
+  actorRole?: 'landlord' | 'caretaker'
+}
+
+export interface RapidMeterReadingInput {
+  unitId: string
+  water?: number
+  electricity?: number
+}
+
 export interface UpdateMaintenanceTicketInput {
   status: MaintenanceStatus
   repairCost?: number

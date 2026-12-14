@@ -50,6 +50,7 @@ import {
 import { AnimatedNumber } from '../components/AnimatedNumber'
 import { Breathing, Pulse, Swing, fading, fadingStagger } from '../components/AttentionSeekers'
 import { AddPropertyModal } from '../components/AddPropertyModal'
+import { AuditTrailModal } from '../components/AuditTrailModal'
 import { BillingCycleModal } from '../components/BillingCycleModal'
 import { Button } from '../components/Button'
 import { ConfirmDeleteButton } from '../components/ConfirmDeleteButton'
@@ -58,6 +59,7 @@ import { InvoiceDrawer } from '../components/InvoiceDrawer'
 import { ModalShell } from '../components/ModalShell'
 import { PortfolioLedgerModal } from '../components/PortfolioLedgerModal'
 import { PropertySetupWizard } from '../components/PropertySetupWizard'
+import { RapidMeterSheetModal } from '../components/RapidMeterSheetModal'
 import { ScrollReveal, TiltSpotlightCard } from '../components/MotionPrimitives'
 import { SmsReconcilerModal } from '../components/SmsReconcilerModal'
 import { StatusBadge, type BadgeTone } from '../components/StatusBadge'
@@ -912,7 +914,7 @@ function copyText(text: string): Promise<void> {
 }
 
 function caretakerUrl(buildingId: string): string {
-  return `${window.location.origin}/?mode=caretaker&building=${buildingId}`
+  return `${window.location.origin}/?caretaker=${buildingId}`
 }
 
 function modalInputClass(hasError = false): string {
@@ -1394,6 +1396,196 @@ function CaretakerPinModal({ onClose }: { onClose: () => void }) {
             Save PIN
           </Button>
         </div>
+      </div>
+    </ModalShell>
+  )
+}
+
+function CaretakerTeamModal({ onClose }: { onClose: () => void }) {
+  const {
+    activeProperty,
+    caretakerStaff,
+    addCaretakerStaff,
+    setCaretakerStaffActive,
+  } = useKodi()
+  const [fullName, setFullName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [pin, setPin] = useState('')
+  const [error, setError] = useState('')
+  const [linkCopied, setLinkCopied] = useState(false)
+  const staff = caretakerStaff.filter((entry) => entry.buildingId === activeProperty.id)
+  const activeStaff = staff.filter((entry) => entry.isActive)
+  const fieldLink = caretakerUrl(activeProperty.id)
+
+  function handleAdd() {
+    setError('')
+
+    try {
+      addCaretakerStaff({
+        fullName,
+        phone: phone.trim() || undefined,
+        accessPin: pin,
+      })
+      setFullName('')
+      setPhone('')
+      setPin('')
+    } catch (addError) {
+      setError(addError instanceof Error ? addError.message : 'Could not add the caretaker.')
+    }
+  }
+
+  function handleCopyLink() {
+    void copyText(fieldLink).then(() => {
+      setLinkCopied(true)
+      window.setTimeout(() => setLinkCopied(false), 2000)
+    })
+  }
+
+  return (
+    <ModalShell
+      titleId="caretaker-team-title"
+      kicker={`${activeProperty.name} · field operations`}
+      title="Caretaker Team"
+      icon={Users}
+      onClose={onClose}
+      maxWidth="max-w-3xl"
+    >
+      <div className="mt-md space-y-md">
+        <div className="flex flex-wrap items-center justify-between gap-sm rounded-md border border-accent/40 bg-accent-soft p-sm">
+          <div className="min-w-0">
+            <p className="text-label text-accent-text">Caretaker Field Link</p>
+            <p className="mt-xs break-all font-mono text-caption text-accent-text">
+              {fieldLink}
+            </p>
+          </div>
+          <Button variant="secondary" onClick={handleCopyLink} className="shrink-0">
+            {linkCopied ? (
+              <Check className="size-4" aria-hidden="true" />
+            ) : (
+              <Copy className="size-4" aria-hidden="true" />
+            )}
+            {linkCopied ? 'Link Copied' : 'Copy Link'}
+          </Button>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between gap-sm">
+            <h3 className="text-label text-primary">Named caretakers</h3>
+            <StatusBadge tone={activeStaff.length > 0 ? 'success' : 'warning'}>
+              {activeStaff.length} on duty
+            </StatusBadge>
+          </div>
+
+          {staff.length === 0 ? (
+            <p className="mt-sm rounded-md border border-border bg-background p-sm text-caption text-text-muted">
+              No named caretakers yet. Until you add one, the field link opens with the
+              landlord PIN as the fallback gate.
+            </p>
+          ) : (
+            <ul className="mt-sm divide-y divide-border rounded-md border border-border">
+              {staff.map((entry) => (
+                <li
+                  key={entry.id}
+                  className="flex flex-wrap items-center justify-between gap-sm p-sm"
+                >
+                  <div className="min-w-0">
+                    <p className="text-label text-text">{entry.fullName}</p>
+                    <p className="text-caption text-text-muted">
+                      {entry.phone ?? 'No phone'} · PIN {'•'.repeat(4)} · added{' '}
+                      {formatDate(entry.createdAt)}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-xs">
+                    <StatusBadge tone={entry.isActive ? 'success' : 'neutral'}>
+                      {entry.isActive ? 'On duty' : 'Inactive'}
+                    </StatusBadge>
+                    <button
+                      type="button"
+                      onClick={() => setCaretakerStaffActive(entry.id, !entry.isActive)}
+                      className={`focus-ring rounded-full border px-sm py-xs text-caption ${
+                        entry.isActive
+                          ? 'border-danger/40 bg-danger/5 text-danger hover:border-danger'
+                          : 'border-success/40 bg-success/10 text-success hover:border-success'
+                      }`}
+                    >
+                      {entry.isActive ? 'Deactivate' : 'Reactivate'}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="rounded-md border border-border bg-background p-md">
+          <h3 className="text-label text-primary">Add a named caretaker</h3>
+          <div className="mt-sm grid gap-md sm:grid-cols-2">
+            <div>
+              <label htmlFor="caretaker-name" className="text-caption text-text-muted">
+                Full name
+              </label>
+              <input
+                id="caretaker-name"
+                value={fullName}
+                onChange={(event) => {
+                  setFullName(event.target.value)
+                  setError('')
+                }}
+                placeholder="e.g. John Mwangi"
+                className={modalInputClass()}
+              />
+            </div>
+            <div>
+              <label htmlFor="caretaker-phone" className="text-caption text-text-muted">
+                Phone (optional)
+              </label>
+              <input
+                id="caretaker-phone"
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                inputMode="tel"
+                placeholder="0712 345 678"
+                className={modalInputClass()}
+              />
+            </div>
+          </div>
+          <div className="mt-md max-w-[12rem]">
+            <label htmlFor="caretaker-staff-pin" className="text-caption text-text-muted">
+              4-digit field PIN
+            </label>
+            <input
+              id="caretaker-staff-pin"
+              value={pin}
+              onChange={(event) => {
+                setPin(event.target.value.replace(/\D/g, '').slice(0, 4))
+                setError('')
+              }}
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={4}
+              placeholder="••••"
+              className={`${modalInputClass()} text-center font-mono text-kpi tracking-[0.5em]`}
+            />
+          </div>
+
+          {error ? <p className="mt-sm text-caption text-danger">{error}</p> : null}
+
+          <div className="mt-md flex justify-end">
+            <Button
+              onClick={handleAdd}
+              disabled={!fullName.trim() || pin.length !== 4}
+              className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              Add Caretaker
+            </Button>
+          </div>
+        </div>
+
+        <p className="text-caption text-text-muted">
+          Every field action (meter readings, repairs, occupancy changes) is attributed to the
+          caretaker who signs in on the field link and written to the Audit Log.
+        </p>
       </div>
     </ModalShell>
   )
@@ -2118,6 +2310,9 @@ export function LandlordDashboard() {
   const [setupWizardOpen, setSetupWizardOpen] = useState(false)
   const [remindersOpen, setRemindersOpen] = useState(false)
   const [repairsOpen, setRepairsOpen] = useState(false)
+  const [rapidMeterOpen, setRapidMeterOpen] = useState(false)
+  const [auditOpen, setAuditOpen] = useState(false)
+  const [caretakerTeamOpen, setCaretakerTeamOpen] = useState(false)
   const wizardAutoOpenedRef = useRef(false)
   const [linkCopied, setLinkCopied] = useState(false)
   const [unitModal, setUnitModal] = useState<{ open: boolean; unitId: string | null }>({
@@ -2430,6 +2625,30 @@ export function LandlordDashboard() {
               <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-warning px-xs text-caption text-primary-contrast">
                 {activeRepairCount}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRapidMeterOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
+            >
+              <Gauge className="size-3" aria-hidden="true" />
+              Rapid Meter Sheet
+            </button>
+            <button
+              type="button"
+              onClick={() => setCaretakerTeamOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              <Users className="size-3" aria-hidden="true" />
+              Caretaker Team
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuditOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              <ScrollText className="size-3" aria-hidden="true" />
+              Audit Log
             </button>
             <div ref={exportMenuRef} className="relative shrink-0">
               <button
@@ -3132,6 +3351,21 @@ export function LandlordDashboard() {
         ) : null}
         {repairsOpen ? (
           <RepairsDrawer key="repairs-drawer" onClose={() => setRepairsOpen(false)} />
+        ) : null}
+        {rapidMeterOpen ? (
+          <RapidMeterSheetModal
+            key="rapid-meter-modal"
+            onClose={() => setRapidMeterOpen(false)}
+          />
+        ) : null}
+        {auditOpen ? (
+          <AuditTrailModal key="audit-trail-modal" onClose={() => setAuditOpen(false)} />
+        ) : null}
+        {caretakerTeamOpen ? (
+          <CaretakerTeamModal
+            key="caretaker-team-modal"
+            onClose={() => setCaretakerTeamOpen(false)}
+          />
         ) : null}
       </AnimatePresence>
 

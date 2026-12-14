@@ -15,6 +15,7 @@ import {
   Camera,
   CheckCircle2,
   ChevronRight,
+  Download,
   Droplets,
   HelpCircle,
   Loader2,
@@ -33,9 +34,15 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { Button } from '../components/Button'
+import { ReceiptDocument } from '../components/ReceiptPrintModal'
 import { StatusBadge } from '../components/StatusBadge'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
+import {
+  downloadReceipt,
+  receiptFileName,
+  type ReceiptExportFormat,
+} from '../lib/receiptExport'
 import { supabase } from '../lib/supabase'
 import {
   normalizeKenyanPhone,
@@ -248,6 +255,11 @@ export function TenantPortal() {
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(
     tenantPortal?.unitId ?? null,
   )
+  const [receiptExport, setReceiptExport] = useState<{
+    paymentId: string
+    format: ReceiptExportFormat
+  } | null>(null)
+  const [receiptExportError, setReceiptExportError] = useState('')
 
   const matches = findUnitsByPhone(workspaces, lookupPhone)
   const effectiveUnitId =
@@ -271,6 +283,11 @@ export function TenantPortal() {
     setPhoneInput('')
     setLookupError('')
     openTenantPortal({})
+  }
+
+  function handleDownloadReceipt(paymentId: string) {
+    setReceiptExportError('')
+    setReceiptExport({ paymentId, format: 'pdf' })
   }
 
   function handleLookup(event: FormEvent<HTMLFormElement>) {
@@ -355,17 +372,52 @@ export function TenantPortal() {
               </button>
             </div>
 
+            {receiptExportError ? (
+              <p
+                role="alert"
+                className="mt-md rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption text-danger"
+              >
+                {receiptExportError}
+              </p>
+            ) : null}
+
             <div className="mt-lg grid gap-lg lg:grid-cols-12">
               <div className="space-y-lg lg:col-span-7">
                 <UnitSummaryCard match={selectedMatch} billing={billing} />
                 <StatementCard billing={billing} />
-                <ReceiptHistory unitId={selectedMatch.unit.id} />
+                <ReceiptHistory
+                  unitId={selectedMatch.unit.id}
+                  onDownloadReceipt={handleDownloadReceipt}
+                />
               </div>
               <div className="space-y-lg lg:col-span-5">
-                <MpesaPayCard key={selectedMatch.unit.id} match={selectedMatch} billing={billing} />
+                <MpesaPayCard
+                  key={selectedMatch.unit.id}
+                  match={selectedMatch}
+                  billing={billing}
+                  onDownloadReceipt={handleDownloadReceipt}
+                />
                 <MaintenanceCard key={`repairs-${selectedMatch.unit.id}`} match={selectedMatch} />
               </div>
             </div>
+
+            {receiptExport ? (
+              <ReceiptExport
+                key={`${receiptExport.paymentId}-${receiptExport.format}`}
+                property={selectedMatch.property}
+                workspace={selectedMatch.workspace}
+                unitId={selectedMatch.unit.id}
+                paymentId={receiptExport.paymentId}
+                format={receiptExport.format}
+                onDone={(error) => {
+                  setReceiptExport(null)
+
+                  if (error) {
+                    setReceiptExportError(error)
+                  }
+                }}
+              />
+            ) : null}
           </>
         ) : (
           <div className="mx-auto max-w-copy">
@@ -752,7 +804,13 @@ function StatementCard({ billing }: { billing: UnitBilling }) {
 /* Receipt history                                                     */
 /* ------------------------------------------------------------------ */
 
-function ReceiptHistory({ unitId }: { unitId: string }) {
+function ReceiptHistory({
+  unitId,
+  onDownloadReceipt,
+}: {
+  unitId: string
+  onDownloadReceipt: (paymentId: string) => void
+}) {
   const { payments, openReceipt } = useKodi()
   const unitPayments = payments
     .filter((payment) => payment.unitId === unitId)
@@ -791,14 +849,24 @@ function ReceiptHistory({ unitId }: { unitId: string }) {
                   {formatDate(payment.date)} · Ref {payment.reference}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => openReceipt(payment.id)}
-                className="focus-ring inline-flex shrink-0 items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
-              >
-                <Receipt className="size-3.5" aria-hidden="true" />
-                Open Receipt
-              </button>
+              <div className="flex shrink-0 flex-wrap items-center gap-xs">
+                <button
+                  type="button"
+                  onClick={() => openReceipt(payment.id)}
+                  className="focus-ring inline-flex shrink-0 items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
+                >
+                  <Receipt className="size-3.5" aria-hidden="true" />
+                  View Receipt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDownloadReceipt(payment.id)}
+                  className="focus-ring inline-flex shrink-0 items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+                >
+                  <Download className="size-3.5" aria-hidden="true" />
+                  Download PDF
+                </button>
+              </div>
             </li>
           ))}
         </ul>
@@ -824,9 +892,11 @@ interface StkReceipt {
 function MpesaPayCard({
   match,
   billing,
+  onDownloadReceipt,
 }: {
   match: TenantUnitMatch
   billing: UnitBilling
+  onDownloadReceipt: (paymentId: string) => void
 }) {
   const { recordPayment, openReceipt } = useKodi()
   const { unit, property } = match
@@ -1199,14 +1269,19 @@ function MpesaPayCard({
               M-Pesa ref <span className="font-mono text-text">{receipt.reference}</span> from{' '}
               {formatPhone(receipt.phone)}.
             </p>
-            <Button
-              variant="secondary"
-              onClick={() => openReceipt(receipt.paymentId)}
-              className="mt-sm"
-            >
-              <Receipt className="size-4" aria-hidden="true" />
-              View Receipt
-            </Button>
+            <div className="mt-sm flex flex-wrap gap-sm">
+              <Button variant="secondary" onClick={() => openReceipt(receipt.paymentId)}>
+                <Receipt className="size-4" aria-hidden="true" />
+                View Receipt
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => onDownloadReceipt(receipt.paymentId)}
+              >
+                <Download className="size-4" aria-hidden="true" />
+                Download PDF
+              </Button>
+            </div>
           </div>
         ) : null}
 
@@ -1417,5 +1492,85 @@ function MaintenanceCard({ match }: { match: TenantUnitMatch }) {
         </Button>
       </form>
     </section>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* One-tap receipt export (hidden render target)                       */
+/* ------------------------------------------------------------------ */
+
+function ReceiptExport({
+  property,
+  workspace,
+  unitId,
+  paymentId,
+  format,
+  onDone,
+}: {
+  property: Property
+  workspace: Workspace
+  unitId: string
+  paymentId: string
+  format: ReceiptExportFormat
+  onDone: (error?: string) => void
+}) {
+  const { payments, getUnitBillingFor } = useKodi()
+  const cardRef = useRef<HTMLElement>(null)
+  const startedRef = useRef(false)
+  const [issuedAt] = useState(() => new Date().toISOString())
+
+  useEffect(() => {
+    if (startedRef.current) {
+      return
+    }
+
+    startedRef.current = true
+    const unitCode = getUnitBillingFor(unitId)?.unit.unitNumber ?? 'unit'
+    const payment = payments.find((entry) => entry.id === paymentId)
+    window.setTimeout(() => {
+      void (async () => {
+        try {
+          if (!cardRef.current) {
+            throw new Error('Receipt could not be prepared. Open the receipt and try again.')
+          }
+
+          await downloadReceipt(
+            cardRef.current,
+            receiptFileName(unitCode, payment?.reference ?? paymentId, format),
+            format,
+          )
+          onDone()
+        } catch (error) {
+          onDone(
+            error instanceof Error
+              ? error.message
+              : 'Could not generate the receipt. Try again.',
+          )
+        }
+      })()
+    }, 60)
+  }, [format, getUnitBillingFor, onDone, paymentId, payments, unitId])
+
+  return (
+    <div
+      aria-hidden="true"
+      style={{
+        position: 'fixed',
+        left: '-10000px',
+        top: 0,
+        width: '760px',
+        background: '#FFFFFF',
+        pointerEvents: 'none',
+      }}
+    >
+      <ReceiptDocument
+        ref={cardRef}
+        unitId={unitId}
+        paymentId={paymentId}
+        property={property}
+        workspace={workspace}
+        issuedAt={issuedAt}
+      />
+    </div>
   )
 }
