@@ -4,6 +4,13 @@ import { Building2, Plus, Trash2, X } from 'lucide-react'
 import { Button } from './Button'
 import { useKodi } from '../context/KodiContext'
 import {
+  isValidKenyanPhone,
+  parseAmountInput,
+  sanitizeAmountInput,
+  sanitizeDigitsInput,
+  sanitizePhoneInput,
+} from '../lib/validation'
+import {
   KENYAN_BANKS,
   type CustomRecurringCharge,
   type SettlementType,
@@ -16,9 +23,12 @@ interface AddPropertyModalProps {
 
 interface BuildingErrors {
   name?: string
+  contactPhone?: string
   waterRate?: string
   electricityRate?: string
   garbageFee?: string
+  accountOrShortcode?: string
+  latePenalty?: string
   form?: string
 }
 
@@ -107,10 +117,15 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
     const water = parseRate(waterRate)
     const electricity = parseRate(electricityRate)
     const garbage = parseRate(garbageFee)
-    const penalty = Number(latePenaltyPercent)
+    const penalty = latePenaltyPercent.trim() === '' ? 0 : Number(latePenaltyPercent)
 
     if (!name.trim()) {
       nextErrors.name = 'Building name is required.'
+    }
+
+    if (contactPhone.trim() && !isValidKenyanPhone(contactPhone)) {
+      nextErrors.contactPhone =
+        'Enter a valid Kenyan mobile number, e.g. +254712345678 or 0712345678.'
     }
 
     if (water === null) {
@@ -123,6 +138,23 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
 
     if (garbage === null) {
       nextErrors.garbageFee = 'Enter a valid monthly garbage fee.'
+    }
+
+    if (accountOrShortcode.trim()) {
+      if (settlementType === 'bank') {
+        if (!/^\d+$/.test(accountOrShortcode.trim())) {
+          nextErrors.accountOrShortcode = 'Bank account numbers must be digits only.'
+        }
+      } else if (!/^\d{5,7}$/.test(accountOrShortcode.trim())) {
+        nextErrors.accountOrShortcode =
+          settlementType === 'paybill'
+            ? 'Paybill numbers must be 5 to 7 digits.'
+            : 'Till numbers must be 5 to 7 digits.'
+      }
+    }
+
+    if (!Number.isFinite(penalty) || penalty < 0) {
+      nextErrors.latePenalty = 'Late penalty must be zero or more.'
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -321,10 +353,31 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                 <input
                   id="building-contact-phone"
                   value={contactPhone}
-                  onChange={(event) => setContactPhone(event.target.value)}
-                  placeholder="e.g. +254 700 000 000"
-                  className={`${inputBase} ${inputOk}`}
+                  onChange={(event) => {
+                    setContactPhone(sanitizePhoneInput(event.target.value))
+                    setErrors((current) => ({
+                      ...current,
+                      contactPhone: undefined,
+                      form: undefined,
+                    }))
+                  }}
+                  inputMode="tel"
+                  placeholder="e.g. +254712345678"
+                  aria-invalid={Boolean(errors.contactPhone)}
+                  aria-describedby={
+                    errors.contactPhone ? 'building-contact-phone-error' : undefined
+                  }
+                  className={`${inputBase} font-mono tabular-nums ${
+                    errors.contactPhone
+                      ? 'border-danger hover:border-danger focus-ring-danger'
+                      : inputOk
+                  }`}
                 />
+                {errors.contactPhone ? (
+                  <p id="building-contact-phone-error" className="mt-xs text-caption text-danger">
+                    {errors.contactPhone}
+                  </p>
+                ) : null}
               </div>
             </div>
           </fieldset>
@@ -338,7 +391,7 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                 id="building-water-rate"
                 value={waterRate}
                 onChange={(event) => {
-                  setWaterRate(event.target.value)
+                  setWaterRate(sanitizeAmountInput(event.target.value))
                   setErrors((current) => ({ ...current, waterRate: undefined, form: undefined }))
                 }}
                 inputMode="decimal"
@@ -365,7 +418,7 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                 id="building-electricity-rate"
                 value={electricityRate}
                 onChange={(event) => {
-                  setElectricityRate(event.target.value)
+                  setElectricityRate(sanitizeAmountInput(event.target.value))
                   setErrors((current) => ({
                     ...current,
                     electricityRate: undefined,
@@ -398,7 +451,7 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                 id="building-garbage-fee"
                 value={garbageFee}
                 onChange={(event) => {
-                  setGarbageFee(event.target.value)
+                  setGarbageFee(sanitizeAmountInput(event.target.value))
                   setErrors((current) => ({ ...current, garbageFee: undefined, form: undefined }))
                 }}
                 inputMode="decimal"
@@ -459,7 +512,10 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                         id={`charge-amount-${charge.id}`}
                         value={charge.amount === 0 ? '' : String(charge.amount)}
                         onChange={(event) =>
-                          updateCharge(charge.id, { amount: Number(event.target.value) || 0 })
+                          updateCharge(charge.id, {
+                            amount:
+                              parseAmountInput(sanitizeAmountInput(event.target.value)) ?? 0,
+                          })
                         }
                         inputMode="decimal"
                         placeholder="0"
@@ -535,10 +591,33 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                 <input
                   id="building-account"
                   value={accountOrShortcode}
-                  onChange={(event) => setAccountOrShortcode(event.target.value)}
-                  placeholder="e.g. 0112345678 or 522522"
-                  className={`${inputBase} ${inputOk}`}
+                  onChange={(event) => {
+                    setAccountOrShortcode(sanitizeDigitsInput(event.target.value, 20))
+                    setErrors((current) => ({
+                      ...current,
+                      accountOrShortcode: undefined,
+                      form: undefined,
+                    }))
+                  }}
+                  inputMode="numeric"
+                  placeholder={
+                    settlementType === 'bank' ? 'e.g. 0112345678' : 'e.g. 522522'
+                  }
+                  aria-invalid={Boolean(errors.accountOrShortcode)}
+                  aria-describedby={
+                    errors.accountOrShortcode ? 'building-account-error' : undefined
+                  }
+                  className={`${inputBase} font-mono tabular-nums ${
+                    errors.accountOrShortcode
+                      ? 'border-danger hover:border-danger focus-ring-danger'
+                      : inputOk
+                  }`}
                 />
+                {errors.accountOrShortcode ? (
+                  <p id="building-account-error" className="mt-xs text-caption text-danger">
+                    {errors.accountOrShortcode}
+                  </p>
+                ) : null}
               </div>
 
               <div>
@@ -548,11 +627,29 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                 <input
                   id="building-penalty"
                   value={latePenaltyPercent}
-                  onChange={(event) => setLatePenaltyPercent(event.target.value)}
+                  onChange={(event) => {
+                    setLatePenaltyPercent(sanitizeAmountInput(event.target.value))
+                    setErrors((current) => ({
+                      ...current,
+                      latePenalty: undefined,
+                      form: undefined,
+                    }))
+                  }}
                   inputMode="decimal"
                   placeholder="e.g. 5"
-                  className={`${inputBase} font-mono tabular-nums ${inputOk}`}
+                  aria-invalid={Boolean(errors.latePenalty)}
+                  aria-describedby={errors.latePenalty ? 'building-penalty-error' : undefined}
+                  className={`${inputBase} font-mono tabular-nums ${
+                    errors.latePenalty
+                      ? 'border-danger hover:border-danger focus-ring-danger'
+                      : inputOk
+                  }`}
                 />
+                {errors.latePenalty ? (
+                  <p id="building-penalty-error" className="mt-xs text-caption text-danger">
+                    {errors.latePenalty}
+                  </p>
+                ) : null}
               </div>
             </div>
           </fieldset>

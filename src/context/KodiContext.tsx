@@ -101,7 +101,7 @@ export interface KodiContextValue {
   addExpense: (input: AddExpenseInput) => Expense
   deleteExpense: (expenseId: string) => void
   updateUnitStatus: (unitId: string, status: UnitStatus) => void
-  addProperty: (input: AddPropertyInput) => Property
+  addProperty: (input: AddPropertyInput, initialUnits?: AddUnitInput[]) => Property
   updateProperty: (input: UpdatePropertyInput) => void
   addUnit: (input: AddUnitInput) => Unit
   bulkAddUnits: (input: BulkUnitInput) => BulkUnitResult
@@ -426,6 +426,64 @@ function deriveFloor(unitNumber: string): number {
 
 function roundMoney(value: number): number {
   return Math.round(value * 100) / 100
+}
+
+function buildUnitFromInput(input: AddUnitInput): Unit {
+  const unitNumber = input.unitNumber.trim()
+
+  if (!unitNumber) {
+    throw new Error('Unit code is required.')
+  }
+
+  if (!Number.isFinite(input.rentAmount) || input.rentAmount < 0) {
+    throw new Error('Rent must be zero or greater.')
+  }
+
+  const isOccupied = input.status === 'occupied'
+
+  if (isOccupied && !input.tenantName?.trim()) {
+    throw new Error('Occupied units need a tenant name.')
+  }
+
+  const waterOpening = Number.isFinite(input.waterMeterOpening)
+    ? (input.waterMeterOpening as number)
+    : 0
+  const electricityOpening = Number.isFinite(input.electricityMeterOpening)
+    ? (input.electricityMeterOpening as number)
+    : 0
+
+  return {
+    id: createId('unit'),
+    unitNumber,
+    floor: input.floor && input.floor > 0 ? input.floor : 1,
+    type: input.type.trim() || 'Bedsitter',
+    rentAmount: Math.round(input.rentAmount * 100) / 100,
+    status: input.status,
+    tenantName: isOccupied ? input.tenantName?.trim() || null : null,
+    tenantPhone: isOccupied ? input.tenantPhone?.trim() || null : null,
+    moveInDate: isOccupied ? new Date().toISOString().slice(0, 10) : null,
+    depositAmount: Number.isFinite(input.depositAmount)
+      ? Math.max(0, input.depositAmount as number)
+      : 0,
+    waterMeterPrevious: waterOpening,
+    waterMeterCurrent: waterOpening,
+    electricityMeterPrevious: electricityOpening,
+    electricityMeterCurrent: electricityOpening,
+    meterPhotoVerified: false,
+    meterReadingAt: null,
+    arrears: 0,
+    securityDepositHeld: Number.isFinite(input.securityDepositHeld)
+      ? Math.max(0, input.securityDepositHeld as number)
+      : 0,
+    nationalId: input.nationalId?.trim() ?? '',
+    kraPin: input.kraPin?.trim() ?? '',
+    tenantDocUrl: input.tenantDocUrl?.trim() ?? '',
+    secondaryPhones: normalizeStringArray(input.secondaryPhones),
+    bankPayerName: input.bankPayerName?.trim() ?? '',
+    openingBalance: Number.isFinite(input.openingBalance)
+      ? (input.openingBalance as number)
+      : 0,
+  }
 }
 
 function rolloverProperty(
@@ -2170,11 +2228,24 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   )
 
   const addProperty = useCallback(
-    (input: AddPropertyInput): Property => {
+    (input: AddPropertyInput, initialUnits: AddUnitInput[] = []): Property => {
       const name = input.name.trim()
 
       if (!name) {
         throw new Error('Building name is required.')
+      }
+
+      const preparedUnits = initialUnits.map(buildUnitFromInput)
+      const seenUnitNumbers = new Set<string>()
+
+      for (const unit of preparedUnits) {
+        const key = unit.unitNumber.toUpperCase()
+
+        if (seenUnitNumbers.has(key)) {
+          throw new Error(`Unit ${unit.unitNumber} appears more than once.`)
+        }
+
+        seenUnitNumbers.add(key)
       }
 
       const location = input.location?.trim() || activeWorkspace.location || ''
@@ -2214,7 +2285,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           ? Math.max(0, input.latePenaltyPercent as number)
           : 0,
         currentBillingPeriod: currentBillingPeriod(),
-        units: [],
+        units: preparedUnits,
       }
       const hasWorkspace = Boolean(activeWorkspace.id)
       const workspaceId = hasWorkspace ? activeWorkspace.id : createId('org')
@@ -2283,7 +2354,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
             }
           }
 
-          const { error } = await client.from('properties').insert({
+          const { error: propertyError } = await client.from('properties').insert({
             id: property.id,
             user_id: userId,
             owner_account_id: workspaceId,
@@ -2310,8 +2381,47 @@ export function KodiProvider({ children }: { children: ReactNode }) {
             current_billing_period: property.currentBillingPeriod,
           })
 
-          if (error) {
-            rollback(`Building could not be saved: ${error.message}`)
+          if (propertyError) {
+            rollback(`Building could not be saved: ${propertyError.message}`)
+            return
+          }
+
+          if (property.units.length > 0) {
+            const { error: unitsError } = await client.from('units').insert(
+              property.units.map((unit) => ({
+                id: unit.id,
+                user_id: userId,
+                property_id: property.id,
+                unit_number: unit.unitNumber,
+                floor: unit.floor,
+                type: unit.type,
+                rent_amount: unit.rentAmount,
+                status: unit.status,
+                tenant_name: unit.tenantName,
+                tenant_phone: unit.tenantPhone,
+                move_in_date: unit.moveInDate,
+                deposit_amount: unit.depositAmount,
+                water_meter_previous: unit.waterMeterPrevious,
+                water_meter_current: unit.waterMeterCurrent,
+                electricity_meter_previous: unit.electricityMeterPrevious,
+                electricity_meter_current: unit.electricityMeterCurrent,
+                meter_photo_verified: unit.meterPhotoVerified,
+                meter_reading_at: unit.meterReadingAt,
+                amount_paid: 0,
+                arrears: unit.arrears,
+                security_deposit_held: unit.securityDepositHeld,
+                national_id: unit.nationalId,
+                kra_pin: unit.kraPin,
+                tenant_doc_url: unit.tenantDocUrl,
+                secondary_phones: unit.secondaryPhones,
+                bank_payer_name: unit.bankPayerName,
+                opening_balance: unit.openingBalance,
+              })),
+            )
+
+            if (unitsError) {
+              rollback(`Units could not be saved: ${unitsError.message}`)
+            }
           }
         })()
       }
@@ -2431,68 +2541,21 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
   const addUnit = useCallback(
     (input: AddUnitInput): Unit => {
-      const unitNumber = input.unitNumber.trim()
-
       if (!activeProperty.id) {
         throw new Error('Add a building before adding units.')
       }
 
-      if (!unitNumber) {
-        throw new Error('Unit code is required.')
+      const unit = buildUnitFromInput(input)
+
+      if (
+        activeProperty.units.some(
+          (candidate) =>
+            candidate.unitNumber.toUpperCase() === unit.unitNumber.toUpperCase(),
+        )
+      ) {
+        throw new Error(`Unit ${unit.unitNumber} already exists in ${activeProperty.name}.`)
       }
 
-      if (activeProperty.units.some((unit) => unit.unitNumber === unitNumber)) {
-        throw new Error(`Unit ${unitNumber} already exists in ${activeProperty.name}.`)
-      }
-
-      if (!Number.isFinite(input.rentAmount) || input.rentAmount < 0) {
-        throw new Error('Rent must be zero or greater.')
-      }
-
-      const isOccupied = input.status === 'occupied'
-
-      if (isOccupied && !input.tenantName?.trim()) {
-        throw new Error('Occupied units need a tenant name.')
-      }
-
-      const waterOpening = Number.isFinite(input.waterMeterOpening)
-        ? (input.waterMeterOpening as number)
-        : 0
-      const electricityOpening = Number.isFinite(input.electricityMeterOpening)
-        ? (input.electricityMeterOpening as number)
-        : 0
-      const unit: Unit = {
-        id: createId('unit'),
-        unitNumber,
-        floor: input.floor && input.floor > 0 ? input.floor : 1,
-        type: input.type.trim() || 'Bedsitter',
-        rentAmount: Math.round(input.rentAmount * 100) / 100,
-        status: input.status,
-        tenantName: isOccupied ? input.tenantName?.trim() || null : null,
-        tenantPhone: isOccupied ? input.tenantPhone?.trim() || null : null,
-        moveInDate: isOccupied ? new Date().toISOString().slice(0, 10) : null,
-        depositAmount: Number.isFinite(input.depositAmount)
-          ? Math.max(0, input.depositAmount as number)
-          : 0,
-        waterMeterPrevious: waterOpening,
-        waterMeterCurrent: waterOpening,
-        electricityMeterPrevious: electricityOpening,
-        electricityMeterCurrent: electricityOpening,
-        meterPhotoVerified: false,
-        meterReadingAt: null,
-        arrears: 0,
-        securityDepositHeld: Number.isFinite(input.securityDepositHeld)
-          ? Math.max(0, input.securityDepositHeld as number)
-          : 0,
-        nationalId: input.nationalId?.trim() ?? '',
-        kraPin: input.kraPin?.trim() ?? '',
-        tenantDocUrl: input.tenantDocUrl?.trim() ?? '',
-        secondaryPhones: normalizeStringArray(input.secondaryPhones),
-        bankPayerName: input.bankPayerName?.trim() ?? '',
-        openingBalance: Number.isFinite(input.openingBalance)
-          ? (input.openingBalance as number)
-          : 0,
-      }
       const propertyId = activeProperty.id
       const previousWorkspaces = workspaces
 

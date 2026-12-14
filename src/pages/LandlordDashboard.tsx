@@ -18,8 +18,10 @@ import {
   Check,
   ChevronDown,
   CircleDollarSign,
+  Clock,
   Cloud,
   CloudOff,
+  Coins,
   Copy,
   Download,
   Droplets,
@@ -28,16 +30,17 @@ import {
   Layers,
   Lock,
   MapPin,
+  MessageSquare,
   Pencil,
   Plus,
   Printer,
   Receipt,
   ScrollText,
+  Send,
   ShieldAlert,
   TrendingUp,
   Users,
   Wallet,
-  X,
   Zap,
   type LucideIcon,
 } from 'lucide-react'
@@ -49,12 +52,16 @@ import { Button } from '../components/Button'
 import { ConfirmDeleteButton } from '../components/ConfirmDeleteButton'
 import { ExpenseFormModal } from '../components/ExpenseFormModal'
 import { InvoiceDrawer } from '../components/InvoiceDrawer'
+import { ModalShell } from '../components/ModalShell'
 import { PortfolioLedgerModal } from '../components/PortfolioLedgerModal'
+import { PropertySetupWizard } from '../components/PropertySetupWizard'
 import { ScrollReveal, TiltSpotlightCard } from '../components/MotionPrimitives'
+import { SmsReconcilerModal } from '../components/SmsReconcilerModal'
 import { StatusBadge, type BadgeTone } from '../components/StatusBadge'
 import { UnitFormModal } from '../components/UnitFormModal'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber, getInitials } from '../lib/format'
+import { normalizeKenyanPhone } from '../lib/validation'
 import type {
   Expense,
   ExpenseCategory,
@@ -871,6 +878,16 @@ function copyText(text: string): Promise<void> {
     return navigator.clipboard.writeText(text)
   }
 
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  document.execCommand('copy')
+  textarea.remove()
+
   return Promise.resolve()
 }
 
@@ -921,74 +938,6 @@ function parseFloorLabel(value: string): number | null {
 
 function floorDisplayLabel(floor: number): string {
   return floorLabelSuggestions[floor] ?? `Floor ${floor}`
-}
-
-interface ModalShellProps {
-  titleId: string
-  kicker: string
-  title: string
-  icon: LucideIcon
-  onClose: () => void
-  children: ReactNode
-  maxWidth?: string
-}
-
-function ModalShell({
-  titleId,
-  kicker,
-  title,
-  icon: Icon,
-  onClose,
-  children,
-  maxWidth = 'max-w-copy',
-}: ModalShellProps) {
-  return (
-    <div className="fixed inset-0 z-[75] flex items-center justify-center p-md">
-      <motion.button
-        type="button"
-        aria-label={`Close ${title.toLowerCase()} dialog`}
-        onClick={onClose}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        transition={{ duration: 0.18 }}
-        className="absolute inset-0 bg-background/80"
-      />
-      <motion.div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        initial={{ opacity: 0, scale: 0.96, y: 10 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.96, y: 10 }}
-        transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-        className={`pulse-box relative max-h-screen w-full ${maxWidth} overflow-y-auto rounded-lg border border-border bg-surface p-lg shadow-elevated`}
-      >
-        <div className="flex items-start justify-between gap-sm border-b border-border pb-md">
-          <div className="flex items-center gap-sm">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent-text">
-              <Icon className="size-5" aria-hidden="true" />
-            </span>
-            <div>
-              <p className="text-caption uppercase tracking-wide text-primary">{kicker}</p>
-              <h2 id={titleId} className="mt-xs text-section text-primary">
-                {title}
-              </h2>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={`Close ${title.toLowerCase()} dialog`}
-            className="focus-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-background hover:text-text"
-          >
-            <X className="size-4" aria-hidden="true" />
-          </button>
-        </div>
-        {children}
-      </motion.div>
-    </div>
-  )
 }
 
 function BulkAddUnitsModal({ onClose }: { onClose: () => void }) {
@@ -1509,6 +1458,160 @@ function ResetWorkspaceModal({ onClose }: { onClose: () => void }) {
   )
 }
 
+function reminderMessage(propertyName: string, billing: UnitBilling): string {
+  const unit = billing.unit
+  const payLink = `${window.location.origin}/?pay=${unit.id}`
+  const lines = [
+    `Hello ${unit.tenantName ?? 'tenant'},`,
+    '',
+    `Friendly reminder from ${propertyName}: Unit ${unit.unitNumber} has an outstanding balance of ${formatKes(billing.balanceDue)}.`,
+    '',
+    'Breakdown:',
+    ...billing.lineItems.map((item) => `- ${item.description}: ${formatKes(item.amount)}`),
+    ...(billing.totalPaid > 0
+      ? [`- Payments received: -${formatKes(billing.totalPaid)}`]
+      : []),
+    '',
+    `Pay securely here: ${payLink}`,
+  ]
+
+  return lines.join('\n')
+}
+
+function whatsappHref(phone: string | null | undefined, message: string): string | null {
+  const normalized = normalizeKenyanPhone(phone)
+  return normalized
+    ? `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`
+    : null
+}
+
+function SendRemindersModal({ onClose }: { onClose: () => void }) {
+  const { activeProperty, activeUnitBillings } = useKodi()
+  const [copied, setCopied] = useState(false)
+  const reminders = activeUnitBillings
+    .filter((billing) => billing.balanceDue > 0)
+    .sort((a, b) => b.balanceDue - a.balanceDue)
+  const totalDue = reminders.reduce((sum, billing) => sum + billing.balanceDue, 0)
+
+  function handleCopyAll() {
+    const text = reminders
+      .map((billing) => reminderMessage(activeProperty.name, billing))
+      .join('\n\n---\n\n')
+
+    void copyText(text).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    })
+  }
+
+  return (
+    <ModalShell
+      titleId="send-reminders-title"
+      kicker={`${activeProperty.name} · arrears follow-up`}
+      title="Send Payment Reminders"
+      icon={Bell}
+      onClose={onClose}
+      maxWidth="max-w-3xl"
+    >
+      <div className="mt-md space-y-md">
+        <div className="flex flex-wrap items-center justify-between gap-sm">
+          <p className="text-body text-text-muted">
+            {reminders.length} {reminders.length === 1 ? 'unit has' : 'units have'} an
+            outstanding balance · {formatKes(totalDue)} total.
+          </p>
+          <Button
+            variant="secondary"
+            onClick={handleCopyAll}
+            disabled={reminders.length === 0}
+          >
+            {copied ? (
+              <Check className="size-4" aria-hidden="true" />
+            ) : (
+              <Copy className="size-4" aria-hidden="true" />
+            )}
+            {copied ? 'Copied All Messages' : 'Copy All Reminder Messages'}
+          </Button>
+        </div>
+
+        {reminders.length === 0 ? (
+          <p className="rounded-md border border-border bg-background p-md text-caption text-text-muted">
+            No outstanding balances in this building. Nothing to remind.
+          </p>
+        ) : (
+          <ul className="max-h-[28rem] space-y-sm overflow-y-auto pr-xs">
+            {reminders.map((billing) => {
+              const message = reminderMessage(activeProperty.name, billing)
+              const phone =
+                billing.unit.tenantPhone ?? billing.unit.secondaryPhones[0] ?? ''
+              const href = whatsappHref(phone, message)
+
+              return (
+                <li
+                  key={billing.unit.id}
+                  className="rounded-md border border-border bg-background p-sm"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-sm">
+                    <div>
+                      <p className="text-label text-text">
+                        Unit {billing.unit.unitNumber} ·{' '}
+                        {billing.unit.tenantName ?? 'Tenant'}
+                      </p>
+                      <p className="text-caption text-text-muted">
+                        {phone || 'No phone on file'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-xs">
+                      <span className="text-amount text-danger">
+                        {formatKes(billing.balanceDue)}
+                      </span>
+                      {href ? (
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="focus-ring inline-flex items-center gap-xs rounded-full border border-success/40 bg-success/10 px-sm py-xs text-caption text-success hover:border-success"
+                        >
+                          <Send className="size-3" aria-hidden="true" />
+                          Send via WhatsApp
+                        </a>
+                      ) : (
+                        <span className="rounded-full border border-border bg-surface-subtle px-sm py-xs text-caption text-text-muted">
+                          Add a valid phone to send
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <ul className="mt-sm space-y-xs border-t border-border pt-xs text-caption text-text-muted">
+                    {billing.lineItems.map((item) => (
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between gap-sm"
+                      >
+                        <span>{item.description}</span>
+                        <span className="font-mono tabular-nums text-text">
+                          {formatKes(item.amount)}
+                        </span>
+                      </li>
+                    ))}
+                    {billing.totalPaid > 0 ? (
+                      <li className="flex items-center justify-between gap-sm">
+                        <span>Payments received</span>
+                        <span className="font-mono tabular-nums text-success">
+                          -{formatKes(billing.totalPaid)}
+                        </span>
+                      </li>
+                    ) : null}
+                  </ul>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+    </ModalShell>
+  )
+}
+
 function billingPeriodLabel(property: Property): string {
   return property.billingCycleStartedAt
     ? `Billing period since ${formatDate(property.billingCycleStartedAt)}`
@@ -1754,6 +1857,10 @@ export function LandlordDashboard() {
   const [bulkUnitsOpen, setBulkUnitsOpen] = useState(false)
   const [pinModalOpen, setPinModalOpen] = useState(false)
   const [resetWorkspaceOpen, setResetWorkspaceOpen] = useState(false)
+  const [smsReconcilerOpen, setSmsReconcilerOpen] = useState(false)
+  const [setupWizardOpen, setSetupWizardOpen] = useState(false)
+  const [remindersOpen, setRemindersOpen] = useState(false)
+  const wizardAutoOpenedRef = useRef(false)
   const [linkCopied, setLinkCopied] = useState(false)
   const [unitModal, setUnitModal] = useState<{ open: boolean; unitId: string | null }>({
     open: false,
@@ -1765,6 +1872,20 @@ export function LandlordDashboard() {
   const exportMenuRef = useRef<HTMLDivElement>(null)
 
   const closeStatementPrint = useCallback(() => setStatementPrintOpen(false), [])
+
+  useEffect(() => {
+    const isEmpty = activeWorkspace.properties.length === 0
+
+    if (!isEmpty) {
+      wizardAutoOpenedRef.current = false
+      return
+    }
+
+    if (user && !wizardAutoOpenedRef.current) {
+      wizardAutoOpenedRef.current = true
+      setSetupWizardOpen(true)
+    }
+  }, [activeWorkspace.properties.length, user])
 
   useEffect(() => {
     if (!exportMenuOpen) {
@@ -1804,6 +1925,24 @@ export function LandlordDashboard() {
     metrics.grossExpected > 0
       ? Math.round((metrics.totalCollected / metrics.grossExpected) * 100)
       : 0
+  const priorArrears = activeUnitBillings.reduce(
+    (sum, billing) =>
+      sum +
+      billing.lineItems
+        .filter((item) => item.type === 'arrears')
+        .reduce((lineSum, item) => lineSum + item.amount, 0),
+    0,
+  )
+  const currentMonthUnpaid = activeUnitBillings.reduce((sum, billing) => {
+    const carried = billing.lineItems
+      .filter((item) => item.type === 'arrears')
+      .reduce((lineSum, item) => lineSum + item.amount, 0)
+    return sum + Math.max(0, billing.balanceDue - carried)
+  }, 0)
+  const tenantCredits = activeUnitBillings.reduce((sum, billing) => {
+    const openingCredit = Math.max(0, -(billing.unit.openingBalance ?? 0))
+    return sum + Math.max(0, billing.totalPaid + openingCredit - billing.totalBilled)
+  }, 0)
   const propertyExpenses = expenses
     .filter((expense) => expense.propertyId === activeProperty.id)
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
@@ -2013,6 +2152,22 @@ export function LandlordDashboard() {
               <CalendarDays className="size-3" aria-hidden="true" />
               Close Month & Roll Over
             </button>
+            <button
+              type="button"
+              onClick={() => setSmsReconcilerOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              <MessageSquare className="size-3" aria-hidden="true" />
+              Paste M-Pesa / Bank SMS
+            </button>
+            <button
+              type="button"
+              onClick={() => setRemindersOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              <Bell className="size-3" aria-hidden="true" />
+              Send Reminders
+            </button>
             <div ref={exportMenuRef} className="relative shrink-0">
               <button
                 type="button"
@@ -2137,6 +2292,14 @@ export function LandlordDashboard() {
             <Plus className="size-4" aria-hidden="true" />
             Add Building
           </button>
+          <button
+            type="button"
+            onClick={() => setSetupWizardOpen(true)}
+            className="focus-ring inline-flex shrink-0 items-center gap-xs self-stretch rounded-full border border-dashed border-accent/60 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
+          >
+            <Building2 className="size-4" aria-hidden="true" />
+            Add Property Wizard
+          </button>
           {activeProperty.id ? (
             <button
               type="button"
@@ -2201,6 +2364,30 @@ export function LandlordDashboard() {
             </StatusBadge>
           }
           progress={collectedPercent}
+        />
+        <KpiCard
+          label="Prior Arrears"
+          value={priorArrears}
+          hint="Carried-forward balances from earlier billing periods"
+          icon={Clock}
+          tone="warning"
+          valueClassName={priorArrears > 0 ? 'text-warning' : 'text-text'}
+        />
+        <KpiCard
+          label="Current Month Unpaid"
+          value={currentMonthUnpaid}
+          hint="This period's rent and utilities still outstanding"
+          icon={CircleDollarSign}
+          tone="danger"
+          valueClassName={currentMonthUnpaid > 0 ? 'text-danger' : 'text-success'}
+        />
+        <KpiCard
+          label="Tenant Credits / Overpayments"
+          value={tenantCredits}
+          hint="Opening credits and payments above billed amounts"
+          icon={Coins}
+          tone="accent"
+          valueClassName="text-success"
         />
         <KpiCard
           label="Total Operating Expenses"
@@ -2664,6 +2851,24 @@ export function LandlordDashboard() {
           <ResetWorkspaceModal
             key="reset-workspace-modal"
             onClose={() => setResetWorkspaceOpen(false)}
+          />
+        ) : null}
+        {smsReconcilerOpen ? (
+          <SmsReconcilerModal
+            key="sms-reconciler-modal"
+            onClose={() => setSmsReconcilerOpen(false)}
+          />
+        ) : null}
+        {setupWizardOpen ? (
+          <PropertySetupWizard
+            key="property-setup-wizard"
+            onClose={() => setSetupWizardOpen(false)}
+          />
+        ) : null}
+        {remindersOpen ? (
+          <SendRemindersModal
+            key="send-reminders-modal"
+            onClose={() => setRemindersOpen(false)}
           />
         ) : null}
       </AnimatePresence>
