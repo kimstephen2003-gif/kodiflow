@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { AuthModal } from './components/AuthModal'
 import { Footer } from './components/Footer'
@@ -10,6 +10,7 @@ import { useKodi } from './context/KodiContext'
 import { CaretakerView } from './pages/CaretakerView'
 import { LandlordDashboard } from './pages/LandlordDashboard'
 import { LandingShowcase } from './pages/LandingShowcase'
+import { TenantPortal } from './pages/TenantPortal'
 
 function App() {
   const {
@@ -21,19 +22,16 @@ function App() {
     payments,
     workspaces,
     selectProperty,
+    receiptPaymentId,
+    closeReceipt,
+    tenantPortal,
   } = useKodi()
   const effectivePage = caretakerLocked ? 'workspace' : activePage
   const effectiveRole = caretakerLocked ? 'caretaker' : activeRole
   const activeViewKey = effectivePage === 'showcase' ? 'showcase' : `workspace-${effectiveRole}`
-  const [receiptDismissed, setReceiptDismissed] = useState(false)
-  const receiptId = useMemo(
-    () => new URLSearchParams(window.location.search).get('receipt'),
-    [],
-  )
-  const receiptPayment =
-    receiptId && !receiptDismissed
-      ? payments.find((payment) => payment.id === receiptId) ?? null
-      : null
+  const receiptPayment = receiptPaymentId
+    ? (payments.find((payment) => payment.id === receiptPaymentId) ?? null)
+    : null
   const receiptUnitId = receiptPayment?.unitId ?? null
   const receiptTargetPropertyId = useMemo(() => {
     if (!receiptUnitId) {
@@ -58,11 +56,12 @@ function App() {
   }, [activeProperty.id, receiptTargetPropertyId, selectProperty])
 
   useEffect(() => {
-    document.title =
-      effectivePage === 'showcase'
+    document.title = tenantPortal
+      ? 'Tenant Portal — KodiFlow'
+      : effectivePage === 'showcase'
         ? 'KodiFlow — Apartment & Hostel Management'
         : `${activeWorkspace.portfolioName} — KodiFlow`
-  }, [effectivePage, activeWorkspace.portfolioName])
+  }, [effectivePage, activeWorkspace.portfolioName, tenantPortal])
 
   if (
     receiptUnitId &&
@@ -73,8 +72,19 @@ function App() {
       <MotionConfig reducedMotion="user">
         <ReceiptPrintModal
           unitId={receiptUnitId}
-          onClose={() => setReceiptDismissed(true)}
+          paymentId={receiptPaymentId ?? undefined}
+          onClose={closeReceipt}
         />
+      </MotionConfig>
+    )
+  }
+
+  if (tenantPortal) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <SmoothScroll>
+          <TenantPortal />
+        </SmoothScroll>
       </MotionConfig>
     )
   }

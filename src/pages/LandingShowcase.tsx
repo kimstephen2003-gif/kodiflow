@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useState, type FormEvent } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   ArrowRight,
@@ -9,6 +9,9 @@ import {
   KeyRound,
   LayoutDashboard,
   MessageCircle,
+  Search,
+  ShieldCheck,
+  Smartphone,
   Sparkles,
   Users,
   Zap,
@@ -29,6 +32,7 @@ import {
   TiltSpotlightCard,
 } from '../components/MotionPrimitives'
 import { useKodi } from '../context/KodiContext'
+import { normalizeKenyanPhone, sanitizePhoneInput } from '../lib/validation'
 
 const Building3DViewer = lazy(() =>
   import('../components/Building3DViewer').then((module) => ({
@@ -461,6 +465,79 @@ function WhatsAppReceipt() {
   )
 }
 
+function TenantLookupCard() {
+  const { openTenantPortal } = useKodi()
+  const [phone, setPhone] = useState('')
+  const [error, setError] = useState('')
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const normalized = normalizeKenyanPhone(phone)
+
+    if (!normalized) {
+      setError('Enter a valid Kenyan M-Pesa number: 07…, 01…, or +254…')
+      return
+    }
+
+    setError('')
+    openTenantPortal({ phone: normalized })
+  }
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="grid gap-lg rounded-lg border border-accent/30 bg-surface p-lg shadow-card md:grid-cols-12 md:items-center"
+    >
+      <div className="md:col-span-6">
+        <span className="inline-flex items-center gap-xs rounded-full border border-accent/40 bg-accent-soft px-sm py-xs text-caption uppercase tracking-wide text-accent-text">
+          <Smartphone className="size-3.5" aria-hidden="true" />
+          Tenant self-service
+        </span>
+        <h2 className="mt-sm text-title text-primary">Tenant? Check My Bill & Pay</h2>
+        <p className="mt-xs max-w-copy text-body text-text-muted">
+          No password. No OTP. Enter the M-Pesa number on your tenancy and KodiFlow opens your
+          live statement, receipts, and repair desk.
+        </p>
+      </div>
+
+      <div className="md:col-span-6">
+        <label htmlFor="homepage-tenant-phone" className="text-caption text-text-muted">
+          Your Kenyan mobile number
+        </label>
+        <div className="mt-xs flex flex-col gap-sm sm:flex-row">
+          <input
+            id="homepage-tenant-phone"
+            value={phone}
+            onChange={(event) => {
+              setPhone(sanitizePhoneInput(event.target.value))
+              setError('')
+            }}
+            placeholder="0712 345 678"
+            inputMode="tel"
+            autoComplete="tel"
+            className={`focus-ring w-full rounded-sm border bg-background px-sm py-sm text-label text-text placeholder:text-text-muted ${
+              error ? 'border-danger' : 'border-border hover:border-secondary/40'
+            }`}
+          />
+          <Button type="submit" pressable className="shrink-0">
+            <Search className="size-4" aria-hidden="true" />
+            Check My Bill
+          </Button>
+        </div>
+        {error ? (
+          <p role="alert" className="mt-xs text-caption font-normal text-danger">
+            {error}
+          </p>
+        ) : null}
+        <p className="mt-xs flex items-center gap-xs text-caption font-normal text-text-muted">
+          <ShieldCheck className="size-3.5 text-success" aria-hidden="true" />
+          Works with primary and secondary numbers on file.
+        </p>
+      </div>
+    </form>
+  )
+}
+
 export function LandingShowcase() {
   const { setActivePage, openAuthModal } = useKodi()
 
@@ -571,6 +648,15 @@ export function LandingShowcase() {
             </Bounce>
           </a>
         </div>
+      </section>
+
+      <section
+        aria-label="Tenant bill lookup"
+        className="mx-auto w-full max-w-page px-md pb-xl lg:px-lg"
+      >
+        <ScrollReveal>
+          <TenantLookupCard />
+        </ScrollReveal>
       </section>
 
       <section aria-label="Platform pillars" className="bg-surface-subtle">

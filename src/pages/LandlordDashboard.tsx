@@ -16,6 +16,7 @@ import {
   Building2,
   CalendarDays,
   Check,
+  CheckCircle2,
   ChevronDown,
   CircleDollarSign,
   Clock,
@@ -32,6 +33,7 @@ import {
   MapPin,
   MessageSquare,
   Pencil,
+  Play,
   Plus,
   Printer,
   Receipt,
@@ -41,6 +43,7 @@ import {
   TrendingUp,
   Users,
   Wallet,
+  Wrench,
   Zap,
   type LucideIcon,
 } from 'lucide-react'
@@ -61,11 +64,14 @@ import { StatusBadge, type BadgeTone } from '../components/StatusBadge'
 import { UnitFormModal } from '../components/UnitFormModal'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber, getInitials } from '../lib/format'
-import { normalizeKenyanPhone } from '../lib/validation'
+import { normalizeKenyanPhone, sanitizeAmountInput } from '../lib/validation'
+import { MAINTENANCE_CATEGORY_LABELS } from '../types/kodi'
 import type {
   Expense,
   ExpenseCategory,
   InvoiceStatus,
+  MaintenanceCategory,
+  MaintenanceTicket,
   MonthlyTrend,
   Payment,
   Property,
@@ -1842,6 +1848,242 @@ function OwnerStatementPrintDocument({ onDone }: { onDone: () => void }) {
   )
 }
 
+function maintenanceCategoryTone(category: MaintenanceCategory): BadgeTone {
+  if (category === 'plumbing') {
+    return 'accent'
+  }
+
+  if (category === 'electrical') {
+    return 'warning'
+  }
+
+  if (category === 'door_lock') {
+    return 'danger'
+  }
+
+  return 'neutral'
+}
+
+function maintenanceStatusMeta(status: MaintenanceTicket['status']): {
+  label: string
+  tone: BadgeTone
+} {
+  if (status === 'resolved') {
+    return { label: 'Resolved', tone: 'success' }
+  }
+
+  if (status === 'in_progress') {
+    return { label: 'In Progress', tone: 'warning' }
+  }
+
+  return { label: 'Open', tone: 'danger' }
+}
+
+const maintenanceStatusRank: Record<MaintenanceTicket['status'], number> = {
+  open: 0,
+  in_progress: 1,
+  resolved: 2,
+}
+
+function RepairsDrawer({ onClose }: { onClose: () => void }) {
+  const { activeProperty, maintenanceTickets, updateMaintenanceTicket, addExpense } = useKodi()
+  const [costDrafts, setCostDrafts] = useState<Record<string, string>>({})
+  const [logExpense, setLogExpense] = useState<Record<string, boolean>>({})
+  const [error, setError] = useState('')
+  const tickets = maintenanceTickets
+    .filter((ticket) => ticket.buildingId === activeProperty.id)
+    .sort(
+      (a, b) =>
+        maintenanceStatusRank[a.status] - maintenanceStatusRank[b.status] ||
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    )
+  const activeTickets = tickets.filter((ticket) => ticket.status !== 'resolved')
+
+  function costFor(ticket: MaintenanceTicket): number {
+    const draft = costDrafts[ticket.id]
+    const parsed =
+      draft === undefined || draft.trim() === ''
+        ? (ticket.repairCost ?? 0)
+        : Number(draft)
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 0
+  }
+
+  function handleResolve(ticket: MaintenanceTicket) {
+    setError('')
+    const cost = costFor(ticket)
+
+    try {
+      updateMaintenanceTicket(ticket.id, { status: 'resolved', repairCost: cost })
+
+      if (cost > 0 && (logExpense[ticket.id] ?? true)) {
+        addExpense({
+          propertyId: activeProperty.id,
+          category: 'repairs',
+          description: `Repair · Unit ${ticket.unitCode} · ${MAINTENANCE_CATEGORY_LABELS[ticket.category]}`,
+          amount: cost,
+          unitId: ticket.unitId,
+          vendor: 'Tenant repair ticket',
+          receiptAttached: Boolean(ticket.photoUrl),
+        })
+      }
+    } catch (actionError) {
+      setError(
+        actionError instanceof Error
+          ? actionError.message
+          : 'Could not resolve the repair ticket.',
+      )
+    }
+  }
+
+  return (
+    <ModalShell
+      titleId="repairs-drawer-title"
+      kicker={`${activeProperty.name} · maintenance queue`}
+      title="Open Repairs"
+      icon={Wrench}
+      onClose={onClose}
+      maxWidth="max-w-3xl"
+    >
+      <div className="mt-md space-y-md">
+        <div className="flex flex-wrap items-center justify-between gap-sm">
+          <p className="text-body text-text-muted">
+            {activeTickets.length} active · {tickets.length} total tickets for this building.
+          </p>
+          <StatusBadge tone={activeTickets.length > 0 ? 'warning' : 'success'}>
+            {activeTickets.length > 0 ? 'Needs attention' : 'All clear'}
+          </StatusBadge>
+        </div>
+
+        {error ? (
+          <p
+            role="alert"
+            className="rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption text-danger"
+          >
+            {error}
+          </p>
+        ) : null}
+
+        {tickets.length === 0 ? (
+          <p className="rounded-md border border-border bg-background p-md text-caption font-normal text-text-muted">
+            No repair tickets for this building yet. Tenants can report issues from their
+            zero-login portal.
+          </p>
+        ) : (
+          <ul className="max-h-[28rem] space-y-sm overflow-y-auto pr-xs">
+            {tickets.map((ticket) => {
+              const status = maintenanceStatusMeta(ticket.status)
+              const cost = costFor(ticket)
+              const shouldLog = logExpense[ticket.id] ?? true
+
+              return (
+                <li
+                  key={ticket.id}
+                  className="rounded-md border border-border bg-background p-md"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-sm">
+                    <div className="min-w-0">
+                      <p className="text-label text-text">
+                        Unit {ticket.unitCode} · {ticket.tenantName}
+                      </p>
+                      <p className="text-caption font-normal text-text-muted">
+                        Reported {formatDate(ticket.createdAt)} · Ticket{' '}
+                        {ticket.id.slice(-6).toUpperCase()}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-xs">
+                      <StatusBadge tone={maintenanceCategoryTone(ticket.category)}>
+                        {MAINTENANCE_CATEGORY_LABELS[ticket.category]}
+                      </StatusBadge>
+                      <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                    </div>
+                  </div>
+
+                  <p className="mt-sm text-body text-text">{ticket.description}</p>
+
+                  {ticket.photoUrl ? (
+                    <img
+                      src={ticket.photoUrl}
+                      alt={`Repair photo for unit ${ticket.unitCode}`}
+                      className="mt-sm max-h-36 rounded-sm border border-border object-cover"
+                    />
+                  ) : null}
+
+                  {ticket.status === 'resolved' ? (
+                    <p className="mt-sm rounded-sm border border-success/30 bg-success/10 px-sm py-xs text-caption font-normal text-success">
+                      Resolved {ticket.resolvedAt ? formatDate(ticket.resolvedAt) : ''}
+                      {ticket.repairCost && ticket.repairCost > 0
+                        ? ` · ${formatKes(ticket.repairCost)} repair cost`
+                        : ''}
+                    </p>
+                  ) : (
+                    <div className="mt-sm flex flex-wrap items-end gap-sm border-t border-border pt-sm">
+                      <div className="w-32">
+                        <label
+                          htmlFor={`repair-cost-${ticket.id}`}
+                          className="text-caption text-text-muted"
+                        >
+                          Repair cost (KES)
+                        </label>
+                        <input
+                          id={`repair-cost-${ticket.id}`}
+                          value={
+                            costDrafts[ticket.id] ??
+                            (ticket.repairCost !== undefined ? String(ticket.repairCost) : '')
+                          }
+                          onChange={(event) =>
+                            setCostDrafts((current) => ({
+                              ...current,
+                              [ticket.id]: sanitizeAmountInput(event.target.value),
+                            }))
+                          }
+                          inputMode="decimal"
+                          placeholder="0"
+                          className="focus-ring mt-xs w-full rounded-sm border border-border bg-surface px-sm py-xs font-mono text-amount tabular-nums text-text"
+                        />
+                      </div>
+                      <label className="inline-flex items-center gap-xs pb-xs text-caption text-text-muted">
+                        <input
+                          type="checkbox"
+                          checked={shouldLog}
+                          onChange={(event) =>
+                            setLogExpense((current) => ({
+                              ...current,
+                              [ticket.id]: event.target.checked,
+                            }))
+                          }
+                          className="size-3.5 accent-accent"
+                        />
+                        Log to Building Expenses
+                      </label>
+                      <div className="ml-auto flex flex-wrap gap-xs">
+                        {ticket.status === 'open' ? (
+                          <Button
+                            variant="secondary"
+                            onClick={() =>
+                              updateMaintenanceTicket(ticket.id, { status: 'in_progress' })
+                            }
+                          >
+                            <Play className="size-3.5" aria-hidden="true" />
+                            Start Repair
+                          </Button>
+                        ) : null}
+                        <Button onClick={() => handleResolve(ticket)}>
+                          <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                          Mark Resolved{cost > 0 ? ` · ${formatKes(cost)}` : ''}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+    </ModalShell>
+  )
+}
+
 export function LandlordDashboard() {
   const {
     activeWorkspace,
@@ -1850,6 +2092,7 @@ export function LandlordDashboard() {
     activeUnitBillings,
     payments,
     expenses,
+    maintenanceTickets,
     deleteExpense,
     deleteUnit,
     inspectUnitId,
@@ -1874,6 +2117,7 @@ export function LandlordDashboard() {
   const [smsReconcilerOpen, setSmsReconcilerOpen] = useState(false)
   const [setupWizardOpen, setSetupWizardOpen] = useState(false)
   const [remindersOpen, setRemindersOpen] = useState(false)
+  const [repairsOpen, setRepairsOpen] = useState(false)
   const wizardAutoOpenedRef = useRef(false)
   const [linkCopied, setLinkCopied] = useState(false)
   const [unitModal, setUnitModal] = useState<{ open: boolean; unitId: string | null }>({
@@ -1973,6 +2217,9 @@ export function LandlordDashboard() {
       .length,
     arrears: activeUnitBillings.filter((billing) => billing.balanceDue > 0).length,
   }
+  const activeRepairCount = maintenanceTickets.filter(
+    (ticket) => ticket.buildingId === activeProperty.id && ticket.status !== 'resolved',
+  ).length
 
   const filteredUnits = activeUnitBillings.filter((billing) => {
     if (filter === 'occupied') {
@@ -2172,6 +2419,17 @@ export function LandlordDashboard() {
             >
               <Bell className="size-3" aria-hidden="true" />
               Send Reminders
+            </button>
+            <button
+              type="button"
+              onClick={() => setRepairsOpen(true)}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-warning/40 bg-warning/5 px-sm py-xs text-caption text-warning hover:border-warning hover:bg-warning/10"
+            >
+              <Wrench className="size-3" aria-hidden="true" />
+              Open Repairs
+              <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-warning px-xs text-caption text-primary-contrast">
+                {activeRepairCount}
+              </span>
             </button>
             <div ref={exportMenuRef} className="relative shrink-0">
               <button
@@ -2871,6 +3129,9 @@ export function LandlordDashboard() {
             key="send-reminders-modal"
             onClose={() => setRemindersOpen(false)}
           />
+        ) : null}
+        {repairsOpen ? (
+          <RepairsDrawer key="repairs-drawer" onClose={() => setRepairsOpen(false)} />
         ) : null}
       </AnimatePresence>
 

@@ -18,6 +18,45 @@ export type ExpenseCategory =
   | 'other'
 export type PaymentMethod = 'M-Pesa' | 'Bank Transfer' | 'Cash'
 export type SettlementType = 'bank' | 'paybill' | 'till'
+export type MaintenanceCategory = 'plumbing' | 'electrical' | 'door_lock' | 'other'
+export type MaintenanceStatus = 'open' | 'in_progress' | 'resolved'
+
+export const MAINTENANCE_CATEGORY_LABELS: Record<MaintenanceCategory, string> = {
+  plumbing: 'Plumbing / Water',
+  electrical: 'Electrical / KPLC',
+  door_lock: 'Door / Lock / Security',
+  other: 'Other',
+}
+
+export interface MaintenanceTicket {
+  id: string
+  buildingId: string
+  unitId: string
+  unitCode: string
+  tenantName: string
+  category: MaintenanceCategory
+  description: string
+  photoUrl?: string
+  status: MaintenanceStatus
+  repairCost?: number
+  createdAt: string
+  resolvedAt?: string
+}
+
+export interface SubmitMaintenanceTicketInput {
+  buildingId: string
+  unitId: string
+  unitCode: string
+  tenantName: string
+  category: MaintenanceCategory
+  description: string
+  photoUrl?: string
+}
+
+export interface UpdateMaintenanceTicketInput {
+  status: MaintenanceStatus
+  repairCost?: number
+}
 
 export interface CustomRecurringCharge {
   id: string

@@ -1,0 +1,1419 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import {
+  AlertCircle,
+  ArrowLeft,
+  BadgeCheck,
+  Building2,
+  CalendarDays,
+  Camera,
+  CheckCircle2,
+  ChevronRight,
+  Droplets,
+  HelpCircle,
+  Loader2,
+  Lock,
+  MapPin,
+  Phone,
+  Receipt,
+  Search,
+  Send,
+  ShieldCheck,
+  Smartphone,
+  UserRound,
+  Wrench,
+  X,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
+import { Button } from '../components/Button'
+import { StatusBadge } from '../components/StatusBadge'
+import { useKodi } from '../context/KodiContext'
+import { formatDate, formatKes, formatNumber } from '../lib/format'
+import { supabase } from '../lib/supabase'
+import {
+  normalizeKenyanPhone,
+  sanitizeAmountInput,
+  sanitizePhoneInput,
+} from '../lib/validation'
+import {
+  MAINTENANCE_CATEGORY_LABELS,
+  formatBuildingPhysicalAddress,
+  type MaintenanceCategory,
+  type Property,
+  type Unit,
+  type UnitBilling,
+  type Workspace,
+} from '../types/kodi'
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+interface TenantUnitMatch {
+  unit: Unit
+  property: Property
+  workspace: Workspace
+}
+
+const floorLabels = [
+  'Ground Floor',
+  'First Floor',
+  'Second Floor',
+  'Third Floor',
+  'Fourth Floor',
+  'Fifth Floor',
+  'Rooftop',
+]
+
+const maintenanceCategories: MaintenanceCategory[] = [
+  'plumbing',
+  'electrical',
+  'door_lock',
+  'other',
+]
+
+function floorLabel(floor: number): string {
+  return floorLabels[floor] ?? `Floor ${floor}`
+}
+
+function findUnitsByPhone(
+  workspaces: Workspace[],
+  phone: string | null,
+): TenantUnitMatch[] {
+  if (!phone) {
+    return []
+  }
+
+  const matches: TenantUnitMatch[] = []
+
+  for (const workspace of workspaces) {
+    for (const property of workspace.properties) {
+      for (const unit of property.units) {
+        if (unit.status !== 'occupied') {
+          continue
+        }
+
+        const registered = [unit.tenantPhone ?? '', ...unit.secondaryPhones]
+
+        if (registered.some((entry) => normalizeKenyanPhone(entry) === phone)) {
+          matches.push({ unit, property, workspace })
+        }
+      }
+    }
+  }
+
+  return matches
+}
+
+function findUnitMatch(
+  workspaces: Workspace[],
+  unitId: string | null,
+): TenantUnitMatch | null {
+  if (!unitId) {
+    return null
+  }
+
+  for (const workspace of workspaces) {
+    for (const property of workspace.properties) {
+      const unit = property.units.find((candidate) => candidate.id === unitId)
+
+      if (unit) {
+        return { unit, property, workspace }
+      }
+    }
+  }
+
+  return null
+}
+
+function formatPhone(phone: string | null | undefined): string {
+  const normalized = normalizeKenyanPhone(phone)
+
+  if (!normalized) {
+    return phone?.trim() || 'No phone on file'
+  }
+
+  const local = normalized.slice(3)
+  return `+254 ${local.slice(0, 3)} ${local.slice(3, 6)} ${local.slice(6)}`
+}
+
+const periodFormatter = new Intl.DateTimeFormat('en-KE', {
+  month: 'long',
+  year: 'numeric',
+})
+
+function billingPeriodLabel(property: Property): string {
+  const [year, month] = (property.currentBillingPeriod || '').split('-').map(Number)
+
+  if (year && month) {
+    return periodFormatter.format(new Date(year, month - 1, 1))
+  }
+
+  return property.billingCycleStartedAt
+    ? `Since ${formatDate(property.billingCycleStartedAt)}`
+    : 'Current billing period'
+}
+
+function settlementDetails(
+  property: Property,
+  unit: Unit,
+): { label: string; value: string }[] {
+  if (property.settlementType === 'till') {
+    return [
+      { label: 'M-Pesa Till', value: property.accountOrShortcode || 'Ask your caretaker' },
+      { label: 'Account Ref', value: unit.unitNumber },
+    ]
+  }
+
+  if (property.settlementType === 'bank') {
+    return [
+      { label: 'Bank', value: property.payingBank || 'Bank transfer' },
+      {
+        label: 'Account No.',
+        value: property.accountOrShortcode || 'Ask your caretaker',
+      },
+      { label: 'Payment Ref', value: unit.unitNumber },
+    ]
+  }
+
+  return [
+    {
+      label: 'M-Pesa Paybill',
+      value: property.accountOrShortcode || 'Ask your caretaker',
+    },
+    { label: 'Account No.', value: unit.unitNumber },
+  ]
+}
+
+function categoryIcon(category: MaintenanceCategory): LucideIcon {
+  if (category === 'plumbing') {
+    return Droplets
+  }
+
+  if (category === 'electrical') {
+    return Zap
+  }
+
+  if (category === 'door_lock') {
+    return Lock
+  }
+
+  return HelpCircle
+}
+
+function generateMpesaReceipt(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789'
+  let suffix = ''
+
+  for (let index = 0; index < 8; index += 1) {
+    suffix += alphabet[Math.floor(Math.random() * alphabet.length)]
+  }
+
+  return `QH${suffix}`
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms)
+  })
+}
+
+function inputClass(hasError = false): string {
+  return `focus-ring w-full rounded-sm border bg-background px-sm py-sm text-label text-text placeholder:text-text-muted ${
+    hasError
+      ? 'border-danger hover:border-danger focus-ring-danger'
+      : 'border-border hover:border-secondary/40'
+  }`
+}
+
+/* ------------------------------------------------------------------ */
+/* Tenant portal page                                                  */
+/* ------------------------------------------------------------------ */
+
+export function TenantPortal() {
+  const { workspaces, tenantPortal, closeTenantPortal, getUnitBillingFor, openTenantPortal } =
+    useKodi()
+  const [phoneInput, setPhoneInput] = useState(tenantPortal?.phone ?? '')
+  const [lookupPhone, setLookupPhone] = useState<string | null>(() =>
+    normalizeKenyanPhone(tenantPortal?.phone),
+  )
+  const [lookupError, setLookupError] = useState('')
+  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(
+    tenantPortal?.unitId ?? null,
+  )
+
+  const matches = findUnitsByPhone(workspaces, lookupPhone)
+  const effectiveUnitId =
+    selectedUnitId ?? (matches.length === 1 ? matches[0].unit.id : null)
+  const selectedMatch = findUnitMatch(workspaces, effectiveUnitId)
+  const requestedUnitMissing = Boolean(tenantPortal?.unitId) && !selectedMatch
+  const billing = selectedMatch ? getUnitBillingFor(selectedMatch.unit.id) : undefined
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' })
+  }, [])
+
+  function selectMatch(match: TenantUnitMatch) {
+    setSelectedUnitId(match.unit.id)
+    openTenantPortal({ unitId: match.unit.id, phone: lookupPhone ?? undefined })
+  }
+
+  function resetLookup() {
+    setSelectedUnitId(null)
+    setLookupPhone(null)
+    setPhoneInput('')
+    setLookupError('')
+    openTenantPortal({})
+  }
+
+  function handleLookup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const normalized = normalizeKenyanPhone(phoneInput)
+
+    if (!normalized) {
+      setLookupError('Enter a valid Kenyan M-Pesa number: 07…, 01…, or +254…')
+      return
+    }
+
+    const found = findUnitsByPhone(workspaces, normalized)
+    setLookupPhone(normalized)
+    setSelectedUnitId(found.length === 1 ? found[0].unit.id : null)
+    setLookupError(
+      found.length === 0
+        ? 'No occupied unit matches that number yet. Confirm it with your caretaker, or try a secondary number on file.'
+        : '',
+    )
+    openTenantPortal(
+      found.length === 1
+        ? { unitId: found[0].unit.id, phone: normalized }
+        : { phone: normalized },
+    )
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col bg-background text-text">
+      <header className="navbar-glass sticky top-0 z-30 border-b border-border">
+        <div className="mx-auto flex h-[var(--nav-height)] max-w-page items-center justify-between gap-md px-md lg:px-lg">
+          <button
+            type="button"
+            onClick={closeTenantPortal}
+            className="focus-ring flex items-center gap-sm rounded-md p-xs text-left hover:bg-surface-subtle"
+            aria-label="Back to the KodiFlow homepage"
+          >
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary text-primary-contrast shadow-card">
+              <Building2 className="size-5" aria-hidden="true" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-section leading-tight">
+                Kodi<span className="text-accent">Flow</span>
+              </span>
+              <span className="block text-caption font-normal text-text-muted">
+                Tenant self-service
+              </span>
+            </span>
+          </button>
+
+          <div className="flex items-center gap-sm">
+            <StatusBadge tone="success" className="hidden sm:inline-flex">
+              <ShieldCheck className="size-3" aria-hidden="true" />
+              No password · No OTP
+            </StatusBadge>
+            <button
+              type="button"
+              onClick={closeTenantPortal}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            >
+              <ArrowLeft className="size-3" aria-hidden="true" />
+              Back to site
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-page flex-1 px-md py-xl lg:px-lg">
+        {selectedMatch && billing ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-sm">
+              <p className="inline-flex items-center gap-xs text-caption uppercase tracking-wide text-text-muted">
+                <Building2 className="size-3.5 text-accent" aria-hidden="true" />
+                {selectedMatch.property.name} · Unit {selectedMatch.unit.unitNumber}
+              </p>
+              <button
+                type="button"
+                onClick={resetLookup}
+                className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+              >
+                <Search className="size-3" aria-hidden="true" />
+                Look up another number
+              </button>
+            </div>
+
+            <div className="mt-lg grid gap-lg lg:grid-cols-12">
+              <div className="space-y-lg lg:col-span-7">
+                <UnitSummaryCard match={selectedMatch} billing={billing} />
+                <StatementCard billing={billing} />
+                <ReceiptHistory unitId={selectedMatch.unit.id} />
+              </div>
+              <div className="space-y-lg lg:col-span-5">
+                <MpesaPayCard key={selectedMatch.unit.id} match={selectedMatch} billing={billing} />
+                <MaintenanceCard key={`repairs-${selectedMatch.unit.id}`} match={selectedMatch} />
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="mx-auto max-w-copy">
+            <section className="rounded-lg border border-border bg-surface p-lg shadow-card">
+              <div className="flex items-center gap-sm">
+                <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-text">
+                  <Smartphone className="size-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="text-caption uppercase tracking-wide text-accent">
+                    Zero-login access
+                  </p>
+                  <h1 className="text-title text-primary">Tenant? Check My Bill & Pay</h1>
+                </div>
+              </div>
+
+              <p className="mt-sm text-body text-text-muted">
+                Enter the Kenyan M-Pesa number on your tenancy to see your live statement and
+                pay in seconds. No account, no password, no OTP.
+              </p>
+
+              <form onSubmit={handleLookup} className="mt-md flex flex-col gap-sm sm:flex-row">
+                <label htmlFor="tenant-phone" className="sr-only">
+                  Your Kenyan mobile number
+                </label>
+                <input
+                  id="tenant-phone"
+                  value={phoneInput}
+                  onChange={(event) => {
+                    setPhoneInput(sanitizePhoneInput(event.target.value))
+                    setLookupError('')
+                  }}
+                  placeholder="0712 345 678"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  autoFocus
+                  className={inputClass(Boolean(lookupError))}
+                />
+                <Button type="submit" className="shrink-0">
+                  <Search className="size-4" aria-hidden="true" />
+                  Check My Bill
+                </Button>
+              </form>
+
+              {lookupError ? (
+                <p
+                  role="alert"
+                  className="mt-sm rounded-sm border border-warning/30 bg-warning/10 px-sm py-xs text-caption text-warning"
+                >
+                  {lookupError}
+                </p>
+              ) : null}
+
+              {requestedUnitMissing ? (
+                <p className="mt-sm rounded-sm border border-warning/30 bg-warning/10 px-sm py-xs text-caption text-warning">
+                  We could not find that unit link. It may have been vacated or the link is
+                  incomplete. Use your phone number above instead.
+                </p>
+              ) : null}
+
+              {!lookupError && lookupPhone && matches.length === 0 ? (
+                <p className="mt-sm rounded-sm border border-border bg-background px-sm py-xs text-caption font-normal text-text-muted">
+                  No occupied unit matches {formatPhone(lookupPhone)} yet. Confirm the number
+                  with your caretaker, or try a secondary number on file.
+                </p>
+              ) : null}
+
+              {matches.length > 1 && !selectedUnitId ? (
+                <div className="mt-md">
+                  <p className="text-label text-text">
+                    We found {matches.length} units for {formatPhone(lookupPhone)}. Which one is
+                    yours?
+                  </p>
+                  <ul className="mt-sm space-y-xs">
+                    {matches.map((match) => (
+                      <li key={match.unit.id}>
+                        <button
+                          type="button"
+                          onClick={() => selectMatch(match)}
+                          className="focus-ring flex w-full items-center justify-between gap-sm rounded-md border border-border bg-background p-sm text-left hover:border-accent hover:bg-surface-subtle"
+                        >
+                          <span className="min-w-0">
+                            <span className="block text-label text-text">
+                              {match.property.name} · Unit {match.unit.unitNumber}
+                            </span>
+                            <span className="block truncate text-caption font-normal text-text-muted">
+                              {match.unit.tenantName} ·{' '}
+                              {formatBuildingPhysicalAddress(match.property) ||
+                                match.property.location}
+                            </span>
+                          </span>
+                          <ChevronRight
+                            className="size-4 shrink-0 text-text-muted"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              <p className="mt-md text-caption font-normal text-text-muted">
+                Works with your primary tenant number and any secondary numbers on file (spouse,
+                parent, employer).
+              </p>
+            </section>
+
+            <section className="mt-lg grid gap-md sm:grid-cols-3">
+              {[
+                {
+                  icon: ShieldCheck,
+                  title: 'No login friction',
+                  copy: 'Your registered M-Pesa number is the only key you need.',
+                },
+                {
+                  icon: Receipt,
+                  title: 'Itemized & receipted',
+                  copy: 'See rent, water, KPLC, garbage, arrears and every receipt.',
+                },
+                {
+                  icon: Wrench,
+                  title: 'Report repairs',
+                  copy: 'Send a maintenance ticket straight to the landlord queue.',
+                },
+              ].map((feature) => {
+                const Icon = feature.icon
+                return (
+                  <article
+                    key={feature.title}
+                    className="rounded-md border border-border bg-surface p-md shadow-card"
+                  >
+                    <span className="flex size-9 items-center justify-center rounded-md bg-accent-soft text-accent-text">
+                      <Icon className="size-4" aria-hidden="true" />
+                    </span>
+                    <h2 className="mt-sm text-label text-primary">{feature.title}</h2>
+                    <p className="mt-xs text-caption font-normal text-text-muted">
+                      {feature.copy}
+                    </p>
+                  </article>
+                )
+              })}
+            </section>
+          </div>
+        )}
+      </main>
+
+      <footer className="border-t border-border bg-surface">
+        <div className="mx-auto flex max-w-page flex-col gap-xs px-md py-lg text-caption font-normal text-text-muted sm:flex-row sm:items-center sm:justify-between lg:px-lg">
+          <span>KodiFlow · Tenant portal · Warm, zero-login self-service.</span>
+          <span>Payments are credited to your unit account code automatically.</span>
+        </div>
+      </footer>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Summary + status banner                                             */
+/* ------------------------------------------------------------------ */
+
+function UnitSummaryCard({
+  match,
+  billing,
+}: {
+  match: TenantUnitMatch
+  billing: UnitBilling
+}) {
+  const { unit, property, workspace } = match
+  const openingCredit = Math.max(0, -(unit.openingBalance ?? 0))
+  const creditBalance = Math.max(0, billing.totalPaid + openingCredit - billing.totalBilled)
+  const physicalAddress =
+    formatBuildingPhysicalAddress(property) || property.location || workspace.location || 'Kenya'
+  const settlement = settlementDetails(property, unit)
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-border bg-surface shadow-card">
+      <div className="border-b border-border p-lg">
+        <div className="flex flex-wrap items-start justify-between gap-sm">
+          <div className="min-w-0">
+            <p className="text-caption uppercase tracking-wide text-accent">Your tenancy</p>
+            <h1 className="mt-xs text-title text-primary">{property.name}</h1>
+            <p className="mt-xs flex items-start gap-xs text-label text-text-muted">
+              <MapPin className="mt-xs size-3.5 shrink-0" aria-hidden="true" />
+              {physicalAddress}
+            </p>
+          </div>
+          <StatusBadge tone="accent">Unit {unit.unitNumber}</StatusBadge>
+        </div>
+
+        <dl className="mt-md grid gap-sm sm:grid-cols-2">
+          <div className="rounded-md border border-border bg-background p-sm">
+            <dt className="text-caption uppercase tracking-wide text-text-muted">Unit & floor</dt>
+            <dd className="mt-xs text-label text-text">
+              {unit.unitNumber} · {unit.type} · {floorLabel(unit.floor)}
+            </dd>
+          </div>
+          <div className="rounded-md border border-border bg-background p-sm">
+            <dt className="text-caption uppercase tracking-wide text-text-muted">Tenant</dt>
+            <dd className="mt-xs flex items-center gap-xs text-label text-text">
+              <UserRound className="size-3.5 text-text-muted" aria-hidden="true" />
+              {unit.tenantName ?? 'Tenant'}
+            </dd>
+          </div>
+          <div className="rounded-md border border-border bg-background p-sm">
+            <dt className="text-caption uppercase tracking-wide text-text-muted">
+              Billing period
+            </dt>
+            <dd className="mt-xs flex items-center gap-xs text-label text-text">
+              <CalendarDays className="size-3.5 text-text-muted" aria-hidden="true" />
+              {billingPeriodLabel(property)}
+            </dd>
+          </div>
+          <div className="rounded-md border border-border bg-background p-sm">
+            <dt className="text-caption uppercase tracking-wide text-text-muted">
+              Phone on file
+            </dt>
+            <dd className="mt-xs flex items-center gap-xs text-label text-text">
+              <Phone className="size-3.5 text-text-muted" aria-hidden="true" />
+              {formatPhone(unit.tenantPhone)}
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      <div className="p-lg">
+        {unit.status !== 'occupied' ? (
+          <p className="mb-md rounded-sm border border-warning/30 bg-warning/10 px-sm py-xs text-caption font-normal text-warning">
+            This unit is currently marked vacant. If you have just moved in, ask your caretaker
+            to update the tenancy details.
+          </p>
+        ) : null}
+        {billing.balanceDue > 0 ? (
+          <div className="rounded-md border border-danger/30 bg-danger/5 p-md">
+            <div className="flex flex-wrap items-start justify-between gap-sm">
+              <div>
+                <p className="flex items-center gap-sm text-label text-danger">
+                  <AlertCircle className="size-4" aria-hidden="true" />
+                  Balance Due
+                </p>
+                <p className="mt-xs font-mono text-kpi tabular-nums text-danger">
+                  {formatKes(billing.balanceDue)}
+                </p>
+              </div>
+              <StatusBadge tone="danger">{billing.status}</StatusBadge>
+            </div>
+            <p className="mt-sm text-caption font-normal text-text-muted">
+              Settle using the building collection details below, or pay instantly with M-Pesa.
+            </p>
+            <dl className="mt-sm grid gap-xs sm:grid-cols-2">
+              {settlement.map((detail) => (
+                <div
+                  key={detail.label}
+                  className="flex items-center justify-between gap-sm rounded-sm border border-border bg-surface px-sm py-xs"
+                >
+                  <dt className="text-caption text-text-muted">{detail.label}</dt>
+                  <dd className="font-mono text-caption tabular-nums text-text">
+                    {detail.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ) : creditBalance > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-sm rounded-md border border-accent/40 bg-accent-soft p-md">
+            <p className="flex items-center gap-sm text-label text-accent-text">
+              <BadgeCheck className="size-5" aria-hidden="true" />
+              Credit Balance: <span className="font-mono tabular-nums">{formatKes(creditBalance)}</span>
+            </p>
+            <StatusBadge tone="accent">Overpaid · carried forward</StatusBadge>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-sm rounded-md border border-success/30 bg-success/10 p-md">
+            <p className="flex items-center gap-sm text-label text-success">
+              <CheckCircle2 className="size-5" aria-hidden="true" />
+              Cleared · Paid in Full (KES 0)
+            </p>
+            <StatusBadge tone="success">All settled</StatusBadge>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Itemized statement                                                  */
+/* ------------------------------------------------------------------ */
+
+function StatementCard({ billing }: { billing: UnitBilling }) {
+  return (
+    <section className="overflow-hidden rounded-lg border border-border bg-surface shadow-card">
+      <header className="flex flex-wrap items-start justify-between gap-sm border-b border-border p-lg">
+        <div>
+          <h2 className="text-section text-primary">Itemized statement</h2>
+          <p className="mt-xs text-caption font-normal text-text-muted">
+            Every charge this period, line by line.
+          </p>
+        </div>
+        <StatusBadge tone={billing.balanceDue > 0 ? 'warning' : 'success'}>
+          {billing.status}
+        </StatusBadge>
+      </header>
+
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[30rem] border-collapse text-left">
+          <thead>
+            <tr className="bg-surface-subtle text-caption uppercase tracking-wide text-text-muted">
+              <th className="px-lg py-sm font-semibold">Charge</th>
+              <th className="px-lg py-sm text-right font-semibold">Qty</th>
+              <th className="px-lg py-sm text-right font-semibold">Rate</th>
+              <th className="px-lg py-sm text-right font-semibold">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {billing.lineItems.length > 0 ? (
+              billing.lineItems.map((item) => (
+                <tr key={item.id} className="border-t border-border">
+                  <td className="px-lg py-sm text-label text-text">{item.description}</td>
+                  <td className="px-lg py-sm text-right font-mono text-caption tabular-nums text-text-muted">
+                    {item.quantity === null
+                      ? '—'
+                      : `${formatNumber(item.quantity)}${
+                          item.type === 'water'
+                            ? ' m³'
+                            : item.type === 'electricity'
+                              ? ' kWh'
+                              : ''
+                        }`}
+                  </td>
+                  <td className="px-lg py-sm text-right font-mono text-caption tabular-nums text-text-muted">
+                    {item.rate === null ? '—' : formatKes(item.rate)}
+                  </td>
+                  <td className="px-lg py-sm text-right font-mono text-amount tabular-nums text-text">
+                    {formatKes(item.amount)}
+                  </td>
+                </tr>
+              ))
+            ) : (
+              <tr className="border-t border-border">
+                <td colSpan={4} className="px-lg py-md text-center text-caption text-text-muted">
+                  No billable items for this unit.
+                </td>
+              </tr>
+            )}
+          </tbody>
+          <tfoot>
+            <tr className="border-t border-border bg-background">
+              <td colSpan={3} className="px-lg py-sm text-label text-text-muted">
+                Total billed
+              </td>
+              <td className="px-lg py-sm text-right font-mono text-amount tabular-nums text-text">
+                {formatKes(billing.totalBilled)}
+              </td>
+            </tr>
+            <tr className="border-t border-border bg-background">
+              <td colSpan={3} className="px-lg py-sm text-label text-success">
+                Less payments received
+              </td>
+              <td className="px-lg py-sm text-right font-mono text-amount tabular-nums text-success">
+                -{formatKes(billing.totalPaid)}
+              </td>
+            </tr>
+            <tr className="border-t-2 border-primary bg-surface">
+              <td colSpan={3} className="px-lg py-md text-label text-primary">
+                Balance due
+              </td>
+              <td
+                className={`px-lg py-md text-right font-mono text-kpi tabular-nums ${
+                  billing.balanceDue > 0 ? 'text-danger' : 'text-success'
+                }`}
+              >
+                {formatKes(billing.balanceDue)}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Receipt history                                                     */
+/* ------------------------------------------------------------------ */
+
+function ReceiptHistory({ unitId }: { unitId: string }) {
+  const { payments, openReceipt } = useKodi()
+  const unitPayments = payments
+    .filter((payment) => payment.unitId === unitId)
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-border bg-surface shadow-card">
+      <header className="flex flex-wrap items-center justify-between gap-sm border-b border-border p-lg">
+        <div>
+          <h2 className="text-section text-primary">Receipt history</h2>
+          <p className="mt-xs text-caption font-normal text-text-muted">
+            Official digital receipts for every payment on this unit.
+          </p>
+        </div>
+        <StatusBadge tone="neutral">
+          {unitPayments.length} {unitPayments.length === 1 ? 'receipt' : 'receipts'}
+        </StatusBadge>
+      </header>
+
+      {unitPayments.length === 0 ? (
+        <p className="p-lg text-caption font-normal text-text-muted">
+          No payments recorded yet. Receipts appear here the moment a payment lands.
+        </p>
+      ) : (
+        <ul className="divide-y divide-border">
+          {unitPayments.map((payment) => (
+            <li
+              key={payment.id}
+              className="flex flex-wrap items-center justify-between gap-sm px-lg py-sm"
+            >
+              <div className="min-w-0">
+                <p className="text-label text-text">
+                  {formatKes(payment.amount)} · {payment.method}
+                </p>
+                <p className="truncate text-caption font-normal text-text-muted">
+                  {formatDate(payment.date)} · Ref {payment.reference}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openReceipt(payment.id)}
+                className="focus-ring inline-flex shrink-0 items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
+              >
+                <Receipt className="size-3.5" aria-hidden="true" />
+                Open Receipt
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* M-Pesa STK Push                                                     */
+/* ------------------------------------------------------------------ */
+
+type PayerMode = 'self' | 'other'
+type StkStage = 'idle' | 'sending' | 'prompt' | 'processing' | 'pending' | 'success' | 'error'
+
+interface StkReceipt {
+  reference: string
+  paymentId: string
+  amount: number
+  phone: string
+}
+
+function MpesaPayCard({
+  match,
+  billing,
+}: {
+  match: TenantUnitMatch
+  billing: UnitBilling
+}) {
+  const { recordPayment, openReceipt } = useKodi()
+  const { unit, property } = match
+  const defaultAmount = Math.max(0, Math.round(billing.balanceDue))
+  const [amountInput, setAmountInput] = useState(defaultAmount > 0 ? String(defaultAmount) : '')
+  const [payerMode, setPayerMode] = useState<PayerMode>('self')
+  const [selfPhone, setSelfPhone] = useState(unit.tenantPhone ?? '')
+  const [otherPhone, setOtherPhone] = useState('')
+  const [sandboxMode, setSandboxMode] = useState(!supabase)
+  const [stage, setStage] = useState<StkStage>('idle')
+  const [message, setMessage] = useState('')
+  const [pin, setPin] = useState('')
+  const [receipt, setReceipt] = useState<StkReceipt | null>(null)
+  const [checkoutId, setCheckoutId] = useState<string | null>(null)
+
+  const amount = amountInput.trim() === '' ? defaultAmount : Number(amountInput)
+  const minimum = sandboxMode ? 1 : 100
+  const payerPhone = payerMode === 'self' ? selfPhone : otherPhone
+  const busy = stage === 'sending' || stage === 'processing'
+
+  async function runSandboxPrompt(nextAmount: number, phone: string, notice?: string) {
+    setStage('sending')
+    setMessage(notice ?? `Sending STK push to ${formatPhone(phone)}…`)
+    setReceipt(null)
+    setCheckoutId(null)
+    await sleep(1100)
+    setPin('')
+    setStage('prompt')
+    setMessage(
+      `${notice ? `${notice} ` : ''}An M-Pesa prompt is waiting on ${formatPhone(
+        phone,
+      )}. Enter your PIN to authorize ${formatKes(nextAmount)}.`,
+    )
+  }
+
+  async function startLivePush(nextAmount: number, phone: string) {
+    setStage('sending')
+    setMessage(`Requesting STK push to ${formatPhone(phone)}…`)
+    setReceipt(null)
+    setCheckoutId(null)
+
+    if (!supabase) {
+      await runSandboxPrompt(
+        nextAmount,
+        phone,
+        'Cloud functions are not configured in this build, so a sandbox STK push is running instead.',
+      )
+      return
+    }
+
+    try {
+      const { data, error } = await supabase.functions.invoke('mpesa-stk-push', {
+        body: {
+          unitId: unit.id,
+          unitCode: unit.unitNumber,
+          amount: nextAmount,
+          phone,
+          payerName: payerMode === 'self' ? unit.tenantName : null,
+        },
+      })
+
+      if (error) {
+        throw error
+      }
+
+      const payload = (data ?? {}) as { CheckoutRequestID?: unknown }
+      const checkout =
+        typeof payload.CheckoutRequestID === 'string' ? payload.CheckoutRequestID : ''
+
+      if (!checkout) {
+        throw new Error('No CheckoutRequestID returned.')
+      }
+
+      setCheckoutId(checkout)
+      setStage('pending')
+      setMessage(
+        'STK push sent. Enter your M-Pesa PIN on your phone; this unit is credited automatically when Safaricom confirms.',
+      )
+    } catch {
+      await runSandboxPrompt(
+        nextAmount,
+        phone,
+        'Daraja / IntaSend keys are not configured yet, so a realistic sandbox STK push is running instead.',
+      )
+    }
+  }
+
+  function handleSend() {
+    const phone = normalizeKenyanPhone(payerPhone)
+
+    if (!phone) {
+      setStage('error')
+      setMessage('Enter a valid Kenyan M-Pesa number: 07…, 01…, or +254…')
+      return
+    }
+
+    if (!Number.isFinite(amount) || amount < minimum) {
+      setStage('error')
+      setMessage(
+        `Minimum payment is ${formatKes(minimum)}${
+          sandboxMode ? ' in sandbox mode' : ' for live M-Pesa'
+        }.`,
+      )
+      return
+    }
+
+    if (sandboxMode) {
+      void runSandboxPrompt(amount, phone)
+    } else {
+      void startLivePush(amount, phone)
+    }
+  }
+
+  async function confirmSandboxPin() {
+    if (!/^\d{4}$/.test(pin)) {
+      setMessage('Enter your 4-digit M-Pesa PIN.')
+      return
+    }
+
+    const phone = normalizeKenyanPhone(payerPhone)
+
+    if (!phone) {
+      setStage('error')
+      setMessage('Enter a valid Kenyan M-Pesa number.')
+      return
+    }
+
+    setStage('processing')
+    setMessage('Confirming with Safaricom Daraja…')
+    await sleep(1400)
+
+    try {
+      const reference = generateMpesaReceipt()
+      const payment = recordPayment({
+        unitId: unit.id,
+        amount,
+        reference,
+        method: 'M-Pesa',
+        recordedBy:
+          payerMode === 'self'
+            ? `M-Pesa STK · ${unit.tenantName ?? 'Tenant'}`
+            : `M-Pesa STK · ${formatPhone(phone)}`,
+      })
+
+      setReceipt({ reference, paymentId: payment.id, amount, phone })
+      setStage('success')
+      setMessage('Payment received. Your statement is updated.')
+      setPin('')
+      setAmountInput('')
+    } catch (error) {
+      setStage('error')
+      setMessage(error instanceof Error ? error.message : 'The payment could not be posted.')
+    }
+  }
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-border bg-surface shadow-card">
+      <header className="flex items-center justify-between gap-sm border-b border-border p-lg">
+        <div>
+          <h2 className="text-section text-primary">Pay Now via M-Pesa</h2>
+          <p className="mt-xs text-caption font-normal text-text-muted">
+            Credited to Unit {unit.unitNumber} · {property.name}
+          </p>
+        </div>
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-success/10 text-success">
+          <Smartphone className="size-4" aria-hidden="true" />
+        </span>
+      </header>
+
+      <div className="space-y-md p-lg">
+        <div>
+          <label htmlFor="stk-amount" className="text-caption text-text-muted">
+            Amount to Pay (KES)
+          </label>
+          <input
+            id="stk-amount"
+            value={amountInput}
+            onChange={(event) => {
+              setAmountInput(sanitizeAmountInput(event.target.value))
+              setStage('idle')
+              setMessage('')
+            }}
+            inputMode="decimal"
+            placeholder={String(defaultAmount)}
+            className={`${inputClass()} mt-xs font-mono text-amount tabular-nums`}
+          />
+          <p className="mt-xs text-caption font-normal text-text-muted">
+            Min {formatKes(minimum)} · {sandboxMode ? 'sandbox allows KES 1' : 'live tenant mode'}
+            {defaultAmount > 0 ? ` · balance ${formatKes(defaultAmount)}` : ''}
+          </p>
+        </div>
+
+        <fieldset>
+          <legend className="text-caption text-text-muted">Who is paying?</legend>
+          <div
+            className="mt-xs grid grid-cols-2 gap-xs"
+            role="group"
+            aria-label="Who is paying"
+          >
+            {(
+              [
+                { value: 'self', label: 'I am paying (My Number)' },
+                { value: 'other', label: 'Someone else is paying' },
+              ] as const
+            ).map((option) => {
+              const isActive = payerMode === option.value
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => {
+                    setPayerMode(option.value)
+                    setStage('idle')
+                    setMessage('')
+                  }}
+                  className={`focus-ring rounded-md border px-sm py-xs text-caption ${
+                    isActive
+                      ? 'border-primary bg-primary text-primary-contrast'
+                      : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              )
+            })}
+          </div>
+        </fieldset>
+
+        <div>
+          <label htmlFor="stk-phone" className="text-caption text-text-muted">
+            {payerMode === 'self' ? 'Your M-Pesa number' : "Payer's M-Pesa number"}
+          </label>
+          <input
+            id="stk-phone"
+            value={payerPhone}
+            onChange={(event) => {
+              const next = sanitizePhoneInput(event.target.value)
+
+              if (payerMode === 'self') {
+                setSelfPhone(next)
+              } else {
+                setOtherPhone(next)
+              }
+
+              setStage('idle')
+              setMessage('')
+            }}
+            inputMode="tel"
+            autoComplete="tel"
+            placeholder="0712 345 678"
+            className={`${inputClass()} mt-xs`}
+          />
+          {payerMode === 'other' ? (
+            <p className="mt-xs text-caption font-normal text-text-muted">
+              A parent, spouse, or employer can pay from any M-Pesa number. The payment still
+              credits Unit {unit.unitNumber}.
+            </p>
+          ) : null}
+        </div>
+
+        <label className="flex items-start justify-between gap-sm rounded-md border border-border bg-background p-sm">
+          <span className="min-w-0">
+            <span className="block text-label text-text">Sandbox / Demo mode</span>
+            <span className="block text-caption font-normal text-text-muted">
+              Simulates the STK prompt and posts a demo payment. Allows KES 1.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={sandboxMode}
+            onChange={(event) => {
+              setSandboxMode(event.target.checked)
+              setStage('idle')
+              setMessage('')
+            }}
+            className="mt-xs size-4 shrink-0 accent-accent"
+            aria-label="Toggle sandbox demo mode"
+          />
+        </label>
+
+        {stage !== 'prompt' && stage !== 'success' ? (
+          <Button
+            onClick={handleSend}
+            disabled={busy}
+            className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+          >
+            {busy ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Smartphone className="size-4" aria-hidden="true" />
+            )}
+            {busy ? 'Sending STK Push…' : `Send STK Push · ${formatKes(Number.isFinite(amount) ? amount : 0)}`}
+          </Button>
+        ) : null}
+
+        <AnimatePresence initial={false} mode="wait">
+          {stage === 'prompt' ? (
+            <motion.div
+              key="stk-prompt"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.18 }}
+              className="rounded-md border border-accent/40 bg-accent-soft p-md"
+            >
+              <p className="text-caption uppercase tracking-wide text-accent-text">
+                M-PESA · simulated prompt
+              </p>
+              <p className="mt-xs text-label text-accent-text">
+                Pay {formatKes(amount)} to {property.name}?
+              </p>
+              <p className="mt-xs text-caption font-normal text-accent-text">
+                Enter your M-Pesa PIN to confirm.
+              </p>
+              <input
+                value={pin}
+                onChange={(event) =>
+                  setPin(event.target.value.replace(/\D/g, '').slice(0, 4))
+                }
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                placeholder="••••"
+                aria-label="Simulated M-Pesa PIN"
+                className="focus-ring mt-sm w-full rounded-sm border border-accent/40 bg-surface px-sm py-sm text-center font-mono text-kpi tracking-[0.5em] text-text"
+              />
+              <div className="mt-sm flex flex-col gap-xs sm:flex-row">
+                <Button onClick={() => void confirmSandboxPin()} className="flex-1">
+                  Confirm Payment
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setStage('idle')
+                    setMessage('STK prompt cancelled.')
+                    setPin('')
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+
+        {stage === 'pending' ? (
+          <div className="rounded-md border border-warning/40 bg-warning/10 p-md">
+            <p className="flex items-center gap-sm text-label text-warning">
+              <Loader2 className="size-4 animate-pulse" aria-hidden="true" />
+              Waiting for M-Pesa confirmation…
+            </p>
+            {checkoutId ? (
+              <p className="mt-xs break-all font-mono text-caption text-text-muted">
+                CheckoutRequestID: {checkoutId}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {stage === 'success' && receipt ? (
+          <div className="rounded-md border border-success/30 bg-success/10 p-md">
+            <p className="flex items-center gap-sm text-label text-success">
+              <CheckCircle2 className="size-4" aria-hidden="true" />
+              Payment received · {formatKes(receipt.amount)}
+            </p>
+            <p className="mt-xs text-caption font-normal text-text-muted">
+              M-Pesa ref <span className="font-mono text-text">{receipt.reference}</span> from{' '}
+              {formatPhone(receipt.phone)}.
+            </p>
+            <Button
+              variant="secondary"
+              onClick={() => openReceipt(receipt.paymentId)}
+              className="mt-sm"
+            >
+              <Receipt className="size-4" aria-hidden="true" />
+              View Receipt
+            </Button>
+          </div>
+        ) : null}
+
+        {message && stage !== 'success' ? (
+          <p
+            role="status"
+            className={`rounded-sm border px-sm py-xs text-caption font-normal ${
+              stage === 'error'
+                ? 'border-danger/30 bg-danger/10 text-danger'
+                : 'border-border bg-background text-text-muted'
+            }`}
+          >
+            {message}
+          </p>
+        ) : null}
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Maintenance request                                                 */
+/* ------------------------------------------------------------------ */
+
+function MaintenanceCard({ match }: { match: TenantUnitMatch }) {
+  const { submitMaintenanceTicket } = useKodi()
+  const [category, setCategory] = useState<MaintenanceCategory>('plumbing')
+  const [description, setDescription] = useState('')
+  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null)
+  const [photoName, setPhotoName] = useState('')
+  const [error, setError] = useState('')
+  const [submittedId, setSubmittedId] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  function handlePhoto(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+
+    if (!file) {
+      return
+    }
+
+    if (file.size > 1_500_000) {
+      setError('Photo must be under 1.5 MB so it can sync to your landlord.')
+      return
+    }
+
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPhotoDataUrl(reader.result)
+        setPhotoName(file.name)
+        setError('')
+      }
+    }
+    reader.readAsDataURL(file)
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setError('')
+
+    if (!description.trim()) {
+      setError('Tell us what needs fixing.')
+      return
+    }
+
+    try {
+      const ticket = submitMaintenanceTicket({
+        buildingId: match.property.id,
+        unitId: match.unit.id,
+        unitCode: match.unit.unitNumber,
+        tenantName: match.unit.tenantName ?? 'Tenant',
+        category,
+        description: description.trim(),
+        photoUrl: photoDataUrl ?? undefined,
+      })
+
+      setSubmittedId(ticket.id)
+      setDescription('')
+      setPhotoDataUrl(null)
+      setPhotoName('')
+
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ''
+      }
+    } catch (submitError) {
+      setError(
+        submitError instanceof Error
+          ? submitError.message
+          : 'Could not submit the repair request.',
+      )
+    }
+  }
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-border bg-surface shadow-card">
+      <header className="flex items-center justify-between gap-sm border-b border-border p-lg">
+        <div>
+          <h2 className="text-section text-primary">Report a Repair / Issue</h2>
+          <p className="mt-xs text-caption font-normal text-text-muted">
+            Goes straight to your landlord & caretaker queue.
+          </p>
+        </div>
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-warning/10 text-warning">
+          <Wrench className="size-4" aria-hidden="true" />
+        </span>
+      </header>
+
+      <form onSubmit={handleSubmit} className="space-y-md p-lg">
+        <fieldset>
+          <legend className="text-caption text-text-muted">Category</legend>
+          <div className="mt-xs grid grid-cols-2 gap-xs">
+            {maintenanceCategories.map((option) => {
+              const Icon = categoryIcon(option)
+              const isActive = category === option
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => setCategory(option)}
+                  className={`focus-ring inline-flex items-center gap-xs rounded-md border px-sm py-xs text-left text-caption ${
+                    isActive
+                      ? 'border-primary bg-primary text-primary-contrast'
+                      : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
+                  }`}
+                >
+                  <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                  {MAINTENANCE_CATEGORY_LABELS[option]}
+                </button>
+              )
+            })}
+          </div>
+        </fieldset>
+
+        <div>
+          <label htmlFor="repair-description" className="text-caption text-text-muted">
+            What is the issue?
+          </label>
+          <textarea
+            id="repair-description"
+            value={description}
+            onChange={(event) => {
+              setDescription(event.target.value)
+              setError('')
+              setSubmittedId(null)
+            }}
+            rows={3}
+            placeholder="e.g. The kitchen tap is leaking and the floor stays wet."
+            className={`${inputClass()} mt-xs resize-y`}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-sm">
+          <input
+            ref={fileInputRef}
+            id="repair-photo"
+            type="file"
+            accept="image/*"
+            onChange={handlePhoto}
+            className="sr-only"
+          />
+          <label
+            htmlFor="repair-photo"
+            className="focus-ring inline-flex cursor-pointer items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+          >
+            <Camera className="size-3.5" aria-hidden="true" />
+            {photoName || 'Attach photo (optional)'}
+          </label>
+          {photoDataUrl ? (
+            <button
+              type="button"
+              onClick={() => {
+                setPhotoDataUrl(null)
+                setPhotoName('')
+
+                if (fileInputRef.current) {
+                  fileInputRef.current.value = ''
+                }
+              }}
+              className="focus-ring inline-flex items-center gap-xs rounded-full border border-danger/40 bg-danger/5 px-sm py-xs text-caption text-danger hover:border-danger"
+            >
+              <X className="size-3" aria-hidden="true" />
+              Remove
+            </button>
+          ) : null}
+        </div>
+
+        {photoDataUrl ? (
+          <img
+            src={photoDataUrl}
+            alt="Repair photo preview"
+            className="max-h-40 w-full rounded-md border border-border object-cover"
+          />
+        ) : null}
+
+        {error ? <p className="text-caption font-normal text-danger">{error}</p> : null}
+        {submittedId ? (
+          <p className="rounded-sm border border-success/30 bg-success/10 px-sm py-xs text-caption font-normal text-success">
+            Repair request sent to your landlord and caretaker · Ticket{' '}
+            {submittedId.slice(-6).toUpperCase()}.
+          </p>
+        ) : null}
+
+        <Button type="submit" className="w-full">
+          <Send className="size-4" aria-hidden="true" />
+          Submit Repair Request
+        </Button>
+      </form>
+    </section>
+  )
+}

@@ -11,6 +11,7 @@ import {
 import type { Session, SupabaseClient, User } from '@supabase/supabase-js'
 import {
   INITIAL_EXPENSES,
+  INITIAL_MAINTENANCE_TICKETS,
   INITIAL_OPENING_ARREARS,
   INITIAL_PAYMENTS,
   INITIAL_WORKSPACES,
@@ -30,6 +31,9 @@ import type {
   CustomRecurringCharge,
   Expense,
   ExpenseCategory,
+  MaintenanceCategory,
+  MaintenanceStatus,
+  MaintenanceTicket,
   MeterPhotoProof,
   MonthlyTrend,
   NavView,
@@ -41,11 +45,13 @@ import type {
   RecordPaymentInput,
   Role,
   SettlementType,
+  SubmitMaintenanceTicketInput,
   SubmitMeterReadingInput,
   Theme,
   Unit,
   UnitBilling,
   UnitStatus,
+  UpdateMaintenanceTicketInput,
   UpdatePropertyInput,
   UpdateUnitInput,
   UtilityType,
@@ -56,6 +62,11 @@ import type {
 } from '../types/kodi'
 
 export type AuthMode = 'signin' | 'signup'
+
+export interface TenantPortalRequest {
+  unitId?: string
+  phone?: string
+}
 
 export interface KodiContextValue {
   activePage: NavView
@@ -79,12 +90,22 @@ export interface KodiContextValue {
   activePropertyMetrics: PropertyMetrics
   payments: Payment[]
   expenses: Expense[]
+  maintenanceTickets: MaintenanceTicket[]
+  submitMaintenanceTicket: (input: SubmitMaintenanceTicketInput) => MaintenanceTicket
+  updateMaintenanceTicket: (ticketId: string, input: UpdateMaintenanceTicketInput) => void
+  tenantPortal: TenantPortalRequest | null
+  openTenantPortal: (request?: TenantPortalRequest) => void
+  closeTenantPortal: () => void
+  receiptPaymentId: string | null
+  openReceipt: (paymentId: string) => void
+  closeReceipt: () => void
   inspectUnitId: string | null
   inspectUnit: (unitId: string) => void
   clearInspectUnit: () => void
   selectWorkspace: (workspaceId: string) => void
   selectProperty: (propertyId: string) => void
   getUnitBilling: (unitId: string) => UnitBilling | undefined
+  getUnitBillingFor: (unitId: string) => UnitBilling | undefined
   createWorkspace: (
     ownerName: string,
     portfolioName: string,
@@ -277,6 +298,50 @@ function readInitialBuildingId(): string | null {
 
   const params = new URLSearchParams(window.location.search)
   return params.get('building')
+}
+
+function readInitialTenantPortalRequest(): TenantPortalRequest | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  const params = new URLSearchParams(window.location.search)
+  const unitId = params.get('pay') ?? undefined
+  const phone = params.get('phone') ?? undefined
+
+  if (unitId || phone || params.get('tenant') === '1') {
+    return { unitId, phone }
+  }
+
+  return null
+}
+
+function readInitialReceiptId(): string | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  return new URLSearchParams(window.location.search).get('receipt')
+}
+
+function updateUrlParams(mutate: (params: URLSearchParams) => void): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  const url = new URL(window.location.href)
+  mutate(url.searchParams)
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+}
+
+function isMissingTableError(message: string): boolean {
+  const normalized = message.toLowerCase()
+  return (
+    normalized.includes('does not exist') ||
+    normalized.includes('could not find the table') ||
+    normalized.includes('schema cache') ||
+    (normalized.includes('relation') && normalized.includes('not exist'))
+  )
 }
 
 function meterPhotoKey(unitId: string, utility: UtilityType): string {
@@ -684,6 +749,21 @@ interface ExpenseRow {
   receipt_attached: boolean | null
 }
 
+interface MaintenanceTicketRow {
+  id: string
+  property_id: string
+  unit_id: string | null
+  unit_code: string
+  tenant_name: string | null
+  category: string | null
+  description: string
+  photo_url: string | null
+  status: string | null
+  repair_cost: number | null
+  created_at: string | null
+  resolved_at: string | null
+}
+
 const UNIT_STATUSES: UnitStatus[] = ['occupied', 'vacant', 'maintenance']
 const PAYMENT_METHODS: PaymentMethod[] = ['M-Pesa', 'Bank Transfer', 'Cash']
 const EXPENSE_CATEGORIES: ExpenseCategory[] = [
@@ -697,6 +777,13 @@ const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'other',
 ]
 const BILLING_MODES: BillingMode[] = ['metered', 'fixed', 'direct_token']
+const MAINTENANCE_CATEGORIES: MaintenanceCategory[] = [
+  'plumbing',
+  'electrical',
+  'door_lock',
+  'other',
+]
+const MAINTENANCE_STATUSES: MaintenanceStatus[] = ['open', 'in_progress', 'resolved']
 
 function toNumber(value: unknown, fallback = 0): number {
   const parsed = Number(value)
@@ -723,6 +810,18 @@ function normalizeBillingMode(value: string | null): BillingMode {
   return BILLING_MODES.includes(value as BillingMode)
     ? (value as BillingMode)
     : 'metered'
+}
+
+function normalizeMaintenanceCategory(value: string | null): MaintenanceCategory {
+  return MAINTENANCE_CATEGORIES.includes(value as MaintenanceCategory)
+    ? (value as MaintenanceCategory)
+    : 'other'
+}
+
+function normalizeMaintenanceStatus(value: string | null): MaintenanceStatus {
+  return MAINTENANCE_STATUSES.includes(value as MaintenanceStatus)
+    ? (value as MaintenanceStatus)
+    : 'open'
 }
 
 function normalizePlan(value: string | null): WorkspacePlan {
@@ -885,6 +984,26 @@ function rowToExpense(row: ExpenseRow): Expense {
   }
 }
 
+function rowToMaintenanceTicket(row: MaintenanceTicketRow): MaintenanceTicket {
+  return {
+    id: row.id,
+    buildingId: row.property_id,
+    unitId: row.unit_id ?? '',
+    unitCode: row.unit_code,
+    tenantName: row.tenant_name ?? 'Tenant',
+    category: normalizeMaintenanceCategory(row.category),
+    description: row.description,
+    photoUrl: row.photo_url ?? undefined,
+    status: normalizeMaintenanceStatus(row.status),
+    repairCost:
+      row.repair_cost === null || row.repair_cost === undefined
+        ? undefined
+        : toNumber(row.repair_cost),
+    createdAt: row.created_at ?? new Date().toISOString(),
+    resolvedAt: row.resolved_at ?? undefined,
+  }
+}
+
 function rowsToWorkspaces(
   accounts: OwnerAccountRow[],
   properties: PropertyRow[],
@@ -930,6 +1049,7 @@ interface CloudSnapshot {
   workspaces: Workspace[]
   payments: Payment[]
   expenses: Expense[]
+  maintenanceTickets?: MaintenanceTicket[]
 }
 
 interface SeedUnit {
@@ -1170,13 +1290,21 @@ async function fetchCloudSnapshot(
   let unitRows: UnitRow[] = []
   let paymentRows: PaymentRow[] = []
   let expenseRows: ExpenseRow[] = []
+  let maintenanceRows: MaintenanceTicketRow[] = []
+  let maintenanceLoaded = false
 
   if (propertyIds.length > 0) {
-    const [unitsResult, paymentsResult, expensesResult] = await Promise.all([
-      client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
-      client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
-      client.from('expenses').select('*').in('property_id', propertyIds).order('spent_at'),
-    ])
+    const [unitsResult, paymentsResult, expensesResult, maintenanceResult] =
+      await Promise.all([
+        client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
+        client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
+        client.from('expenses').select('*').in('property_id', propertyIds).order('spent_at'),
+        client
+          .from('maintenance_tickets')
+          .select('*')
+          .in('property_id', propertyIds)
+          .order('created_at', { ascending: false }),
+      ])
 
     if (unitsResult.error) {
       throw new Error(unitsResult.error.message)
@@ -1193,12 +1321,21 @@ async function fetchCloudSnapshot(
     unitRows = (unitsResult.data ?? []) as UnitRow[]
     paymentRows = (paymentsResult.data ?? []) as PaymentRow[]
     expenseRows = (expensesResult.data ?? []) as ExpenseRow[]
+
+    // The maintenance table ships as a migration: fall back to local state until it exists.
+    if (!maintenanceResult.error) {
+      maintenanceRows = (maintenanceResult.data ?? []) as MaintenanceTicketRow[]
+      maintenanceLoaded = true
+    }
   }
 
   return {
     workspaces: rowsToWorkspaces(accounts, propertyRows, unitRows),
     payments: paymentRows.map(rowToPayment),
     expenses: expenseRows.map(rowToExpense),
+    maintenanceTickets: maintenanceLoaded
+      ? maintenanceRows.map(rowToMaintenanceTicket)
+      : undefined,
   }
 }
 
@@ -1220,6 +1357,15 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>(INITIAL_WORKSPACES)
   const [payments, setPayments] = useState<Payment[]>(INITIAL_PAYMENTS)
   const [expenses, setExpenses] = useState<Expense[]>(INITIAL_EXPENSES)
+  const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>(
+    INITIAL_MAINTENANCE_TICKETS,
+  )
+  const [tenantPortal, setTenantPortal] = useState<TenantPortalRequest | null>(
+    readInitialTenantPortalRequest,
+  )
+  const [receiptPaymentId, setReceiptPaymentId] = useState<string | null>(
+    readInitialReceiptId,
+  )
   const [meterPhotos, setMeterPhotos] = useState<MeterPhotoMap>(readStoredMeterPhotos)
   const [openingArrears, setOpeningArrears] =
     useState<Record<string, number>>(INITIAL_OPENING_ARREARS)
@@ -1360,6 +1506,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setWorkspaces(clearedPortfolioRef.current ? [] : INITIAL_WORKSPACES)
     setPayments(clearedPortfolioRef.current ? [] : INITIAL_PAYMENTS)
     setExpenses(clearedPortfolioRef.current ? [] : INITIAL_EXPENSES)
+    setMaintenanceTickets(
+      clearedPortfolioRef.current ? [] : INITIAL_MAINTENANCE_TICKETS,
+    )
     setOpeningArrears(clearedPortfolioRef.current ? {} : INITIAL_OPENING_ARREARS)
     setActiveWorkspaceId(clearedPortfolioRef.current ? '' : INITIAL_WORKSPACES[0].id)
     setActivePropertyId(
@@ -1415,6 +1564,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         setWorkspaces(snapshot.workspaces)
         setPayments(snapshot.payments)
         setExpenses(snapshot.expenses)
+
+        if (snapshot.maintenanceTickets) {
+          setMaintenanceTickets(snapshot.maintenanceTickets)
+        }
+
         setOpeningArrears({})
         setActiveWorkspaceId(snapshot.workspaces[0].id)
         setActivePropertyId(snapshot.workspaces[0].properties[0]?.id ?? '')
@@ -1737,6 +1891,66 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     (unitId: string) => activeUnitBillings.find((billing) => billing.unit.id === unitId),
     [activeUnitBillings],
   )
+
+  const getUnitBillingFor = useCallback(
+    (unitId: string): UnitBilling | undefined => {
+      for (const workspace of workspaces) {
+        for (const property of workspace.properties) {
+          const unit = property.units.find((candidate) => candidate.id === unitId)
+
+          if (unit) {
+            return buildUnitBilling(unit, property, payments, openingArrears)
+          }
+        }
+      }
+
+      return undefined
+    },
+    [openingArrears, payments, workspaces],
+  )
+
+  const openTenantPortal = useCallback((request: TenantPortalRequest = {}) => {
+    setTenantPortal(request)
+    updateUrlParams((params) => {
+      params.delete('receipt')
+      params.delete('tenant')
+
+      if (request.unitId) {
+        params.set('pay', request.unitId)
+      } else {
+        params.delete('pay')
+      }
+
+      if (request.phone) {
+        params.set('phone', request.phone)
+      } else {
+        params.delete('phone')
+      }
+
+      if (!request.unitId && !request.phone) {
+        params.set('tenant', '1')
+      }
+    })
+  }, [])
+
+  const closeTenantPortal = useCallback(() => {
+    setTenantPortal(null)
+    updateUrlParams((params) => {
+      params.delete('pay')
+      params.delete('tenant')
+      params.delete('phone')
+    })
+  }, [])
+
+  const openReceipt = useCallback((paymentId: string) => {
+    setReceiptPaymentId(paymentId)
+    updateUrlParams((params) => params.set('receipt', paymentId))
+  }, [])
+
+  const closeReceipt = useCallback(() => {
+    setReceiptPaymentId(null)
+    updateUrlParams((params) => params.delete('receipt'))
+  }, [])
 
   const recordPayment = useCallback(
     (input: RecordPaymentInput): Payment => {
@@ -2093,6 +2307,115 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       }
     },
     [expenses, user],
+  )
+
+  const submitMaintenanceTicket = useCallback(
+    (input: SubmitMaintenanceTicketInput): MaintenanceTicket => {
+      const description = input.description.trim()
+
+      if (!description) {
+        throw new Error('Describe the issue before submitting.')
+      }
+
+      const ticket: MaintenanceTicket = {
+        id: createId('ticket'),
+        buildingId: input.buildingId,
+        unitId: input.unitId,
+        unitCode: input.unitCode,
+        tenantName: input.tenantName,
+        category: input.category,
+        description,
+        photoUrl: input.photoUrl,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+      }
+
+      setMaintenanceTickets((current) => [ticket, ...current])
+
+      if (supabase) {
+        const client = supabase
+        const userId = user?.id ?? null
+
+        void (async () => {
+          const { error } = await client.from('maintenance_tickets').insert({
+            id: ticket.id,
+            user_id: userId,
+            property_id: ticket.buildingId,
+            unit_id: ticket.unitId,
+            unit_code: ticket.unitCode,
+            tenant_name: ticket.tenantName,
+            category: ticket.category,
+            description: ticket.description,
+            photo_url: ticket.photoUrl ?? null,
+            status: ticket.status,
+            repair_cost: null,
+            created_at: ticket.createdAt,
+          })
+
+          if (error && !isMissingTableError(error.message)) {
+            setSyncError(
+              `Maintenance request could not be saved to the cloud: ${error.message}`,
+            )
+          }
+        })()
+      }
+
+      return ticket
+    },
+    [user],
+  )
+
+  const updateMaintenanceTicket = useCallback(
+    (ticketId: string, input: UpdateMaintenanceTicketInput) => {
+      const existing = maintenanceTickets.find((ticket) => ticket.id === ticketId)
+
+      if (!existing) {
+        throw new Error('Maintenance ticket not found.')
+      }
+
+      const repairCost =
+        input.repairCost !== undefined && Number.isFinite(input.repairCost)
+          ? Math.max(0, roundMoney(input.repairCost))
+          : existing.repairCost
+      const resolvedAt =
+        input.status === 'resolved'
+          ? (existing.resolvedAt ?? new Date().toISOString())
+          : input.status === 'open'
+            ? undefined
+            : existing.resolvedAt
+      const patched: MaintenanceTicket = {
+        ...existing,
+        status: input.status,
+        repairCost,
+        resolvedAt,
+      }
+
+      setMaintenanceTickets((current) =>
+        current.map((ticket) => (ticket.id === ticketId ? patched : ticket)),
+      )
+
+      if (supabase && user) {
+        const client = supabase
+
+        void (async () => {
+          const { error } = await client
+            .from('maintenance_tickets')
+            .update({
+              status: patched.status,
+              repair_cost: patched.repairCost ?? null,
+              resolved_at: patched.resolvedAt ?? null,
+            })
+            .eq('id', ticketId)
+
+          if (error && !isMissingTableError(error.message)) {
+            setSyncError(
+              `Repair ticket could not be updated in the cloud: ${error.message}`,
+            )
+          }
+        })()
+      }
+    },
+    [maintenanceTickets, user],
   )
 
   const updateUnitStatus = useCallback((unitId: string, status: UnitStatus) => {
@@ -3322,6 +3645,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     const previousWorkspaces = workspaces
     const previousPayments = payments
     const previousExpenses = expenses
+    const previousMaintenance = maintenanceTickets
     const previousArrears = openingArrears
     const previousWorkspaceId = activeWorkspaceId
     const previousPropertyId = activePropertyId
@@ -3331,6 +3655,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setWorkspaces([])
     setPayments([])
     setExpenses([])
+    setMaintenanceTickets([])
     setOpeningArrears({})
     setActiveWorkspaceId('')
     setActivePropertyId('')
@@ -3351,6 +3676,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setWorkspaces(previousWorkspaces)
       setPayments(previousPayments)
       setExpenses(previousExpenses)
+      setMaintenanceTickets(previousMaintenance)
       setOpeningArrears(previousArrears)
       setActiveWorkspaceId(previousWorkspaceId)
       setActivePropertyId(previousPropertyId)
@@ -3360,6 +3686,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     activePropertyId,
     activeWorkspaceId,
     expenses,
+    maintenanceTickets,
     openingArrears,
     payments,
     user,
@@ -3373,6 +3700,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setWorkspaces([])
       setPayments([])
       setExpenses([])
+      setMaintenanceTickets([])
       setOpeningArrears({})
       setActiveWorkspaceId('')
       setActivePropertyId('')
@@ -3396,12 +3724,20 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     const propertyIds = ((propertyData ?? []) as { id: string }[]).map((row) => row.id)
 
     if (propertyIds.length > 0) {
-      const [unitsResult, paymentsResult, expensesResult] = await Promise.all([
-        client.from('units').delete().in('property_id', propertyIds),
-        client.from('payments').delete().in('property_id', propertyIds),
-        client.from('expenses').delete().in('property_id', propertyIds),
-      ])
-      const cleanupError = unitsResult.error ?? paymentsResult.error ?? expensesResult.error
+      const [unitsResult, paymentsResult, expensesResult, maintenanceResult] =
+        await Promise.all([
+          client.from('units').delete().in('property_id', propertyIds),
+          client.from('payments').delete().in('property_id', propertyIds),
+          client.from('expenses').delete().in('property_id', propertyIds),
+          client.from('maintenance_tickets').delete().in('property_id', propertyIds),
+        ])
+      const cleanupError =
+        unitsResult.error ??
+        paymentsResult.error ??
+        expensesResult.error ??
+        (maintenanceResult.error && !isMissingTableError(maintenanceResult.error.message)
+          ? maintenanceResult.error
+          : null)
 
       if (cleanupError) {
         setSyncError(`Workspace could not be reset: ${cleanupError.message}`)
@@ -3434,6 +3770,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setWorkspaces([])
     setPayments([])
     setExpenses([])
+    setMaintenanceTickets([])
     setOpeningArrears({})
     setActiveWorkspaceId('')
     setActivePropertyId('')
@@ -3463,12 +3800,22 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     activePropertyMetrics,
     payments,
     expenses,
+    maintenanceTickets,
+    submitMaintenanceTicket,
+    updateMaintenanceTicket,
+    tenantPortal,
+    openTenantPortal,
+    closeTenantPortal,
+    receiptPaymentId,
+    openReceipt,
+    closeReceipt,
     inspectUnitId,
     inspectUnit,
     clearInspectUnit,
     selectWorkspace,
     selectProperty,
     getUnitBilling,
+    getUnitBillingFor,
     createWorkspace,
     recordPayment,
     deletePayment,

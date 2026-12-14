@@ -9,6 +9,7 @@ import { formatBuildingPhysicalAddress, type Property, type UnitBilling } from '
 
 interface ReceiptPrintModalProps {
   unitId: string
+  paymentId?: string
   onClose: () => void
 }
 
@@ -108,7 +109,7 @@ function buildReceiptRows(billing: UnitBilling, property: Property): ReceiptRow[
   })
 }
 
-export function ReceiptPrintModal({ unitId, onClose }: ReceiptPrintModalProps) {
+export function ReceiptPrintModal({ unitId, paymentId, onClose }: ReceiptPrintModalProps) {
   const { activeProperty, activeWorkspace, getUnitBilling, payments } = useKodi()
   const billing = getUnitBilling(unitId)
   const [issuedAt] = useState(() => new Date().toISOString())
@@ -135,11 +136,15 @@ export function ReceiptPrintModal({ unitId, onClose }: ReceiptPrintModalProps) {
     .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
   const rows = buildReceiptRows(billing, activeProperty)
   const cycle = issuedAt.slice(0, 7).replace('-', '')
-  const receiptNumber = billing.lastPayment
-    ? `KF-${billing.lastPayment.reference}`
+  const focusedPayment = paymentId
+    ? (unitPayments.find((payment) => payment.id === paymentId) ?? null)
+    : null
+  const latestPayment =
+    focusedPayment ?? billing.lastPayment ?? unitPayments[unitPayments.length - 1] ?? null
+  const receiptNumber = latestPayment
+    ? `KF-${latestPayment.reference}`
     : `KF-${unit.unitNumber}-${cycle}`
   const issueDate = formatDate(issuedAt)
-  const latestPayment = billing.lastPayment ?? unitPayments[unitPayments.length - 1] ?? null
   const receiptLink = latestPayment
     ? `${window.location.origin}/?receipt=${latestPayment.id}`
     : ''

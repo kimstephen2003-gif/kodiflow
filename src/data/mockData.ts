@@ -1,6 +1,7 @@
 import type {
   Expense,
   ExpenseCategory,
+  MaintenanceTicket,
   MonthlyTrend,
   Payment,
   Unit,
@@ -808,3 +809,41 @@ export const INITIAL_OPENING_ARREARS: Record<string, number> = {
   'unit-greendale-m5': 5000,
   'unit-sunrise-h04': 1200,
 }
+
+export const INITIAL_MAINTENANCE_TICKETS: MaintenanceTicket[] = [
+  {
+    id: 'ticket-acacia-b2-leak',
+    buildingId: 'prop-acacia',
+    unitId: 'unit-acacia-b2',
+    unitCode: 'B2',
+    tenantName: 'Aisha Hassan',
+    category: 'plumbing',
+    description: 'Kitchen sink is leaking under the cabinet and the floor stays wet.',
+    status: 'open',
+    createdAt: '2026-08-07T09:20:00.000Z',
+  },
+  {
+    id: 'ticket-acacia-b1-socket',
+    buildingId: 'prop-acacia',
+    unitId: 'unit-acacia-b1',
+    unitCode: 'B1',
+    tenantName: 'Samuel Kiprop',
+    category: 'electrical',
+    description: 'Bedroom socket sparks when the kettle is plugged in.',
+    status: 'in_progress',
+    createdAt: '2026-08-06T15:10:00.000Z',
+  },
+  {
+    id: 'ticket-greendale-m2-door',
+    buildingId: 'prop-greendale',
+    unitId: 'unit-greendale-m2',
+    unitCode: 'M2',
+    tenantName: 'Lydia Chebet',
+    category: 'door_lock',
+    description: 'Main door lock jams and needs a replacement cylinder.',
+    status: 'resolved',
+    repairCost: 1800,
+    createdAt: '2026-08-01T11:00:00.000Z',
+    resolvedAt: '2026-08-03T16:30:00.000Z',
+  },
+]
