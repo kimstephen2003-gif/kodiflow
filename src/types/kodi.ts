@@ -2,6 +2,18 @@ export type NavView = 'showcase' | 'workspace'
 export type Role = 'landlord' | 'caretaker'
 export type Theme = 'light' | 'dark'
 
+export interface TenantAccountSession {
+  phone: string
+  signedInAt: string
+}
+
+export interface ResetTenantAccountInput {
+  phone: string | null | undefined
+  unitId?: string
+  unitCode?: string
+  buildingId?: string
+}
+
 export type WorkspacePlan = 'starter' | 'pro'
 export type BillingMode = 'metered' | 'fixed' | 'direct_token'
 export type UtilityType = 'water' | 'electricity'

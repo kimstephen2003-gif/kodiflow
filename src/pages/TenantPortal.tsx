@@ -15,21 +15,23 @@ import {
   CalendarDays,
   Camera,
   CheckCircle2,
-  ChevronRight,
   Clock,
+  CreditCard,
   Download,
   Droplets,
   Eye,
   HelpCircle,
+  KeyRound,
   Loader2,
   Lock,
+  LogOut,
   MapPin,
   Phone,
   Receipt,
-  Search,
   Send,
   ShieldCheck,
   Smartphone,
+  UserPlus,
   UserRound,
   Wrench,
   X,
@@ -61,6 +63,7 @@ import {
   type Payment,
   type PaymentMethod,
   type Property,
+  type TenantAccountSession,
   type Unit,
   type UnitBilling,
   type Workspace,
@@ -419,6 +422,73 @@ function inputClass(hasError = false): string {
   }`
 }
 
+const TENANT_SESSION_STORAGE_KEY = 'kodiflow_tenant_session'
+
+type TenantAuthTab = 'signin' | 'signup' | 'pay'
+
+const authPillSpring = { type: 'spring', stiffness: 420, damping: 34 } as const
+
+function readStoredTenantSession(): TenantAccountSession | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  try {
+    const raw = window.localStorage.getItem(TENANT_SESSION_STORAGE_KEY)
+
+    if (!raw) {
+      return null
+    }
+
+    const parsed: unknown = JSON.parse(raw)
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+
+    const entry = parsed as Record<string, unknown>
+    const phone = typeof entry.phone === 'string' ? normalizeKenyanPhone(entry.phone) : null
+
+    if (!phone) {
+      return null
+    }
+
+    return {
+      phone,
+      signedInAt:
+        typeof entry.signedInAt === 'string' ? entry.signedInAt : new Date().toISOString(),
+    }
+  } catch {
+    return null
+  }
+}
+
+function persistTenantSession(session: TenantAccountSession | null): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    if (session) {
+      window.localStorage.setItem(TENANT_SESSION_STORAGE_KEY, JSON.stringify(session))
+    } else {
+      window.localStorage.removeItem(TENANT_SESSION_STORAGE_KEY)
+    }
+  } catch {
+    // The session stays in memory when storage is unavailable.
+  }
+}
+
+function sessionFromRpc(phone: string, data: unknown): TenantAccountSession {
+  const payload = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+
+  return {
+    phone,
+    signedInAt:
+      typeof payload.signedInAt === 'string' ? payload.signedInAt : new Date().toISOString(),
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Tenant portal page                                                  */
 /* ------------------------------------------------------------------ */
@@ -434,14 +504,10 @@ export function TenantPortal() {
     syncUnitPayments,
     syncError,
   } = useKodi()
-  const [phoneInput, setPhoneInput] = useState(tenantPortal?.phone ?? '')
-  const [lookupPhone, setLookupPhone] = useState<string | null>(() =>
-    normalizeKenyanPhone(tenantPortal?.phone),
+  const [tenantSession, setTenantSession] = useState<TenantAccountSession | null>(
+    readStoredTenantSession,
   )
-  const [lookupError, setLookupError] = useState('')
-  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(
-    tenantPortal?.unitId ?? null,
-  )
+  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null)
   const [receiptExport, setReceiptExport] = useState<{
     paymentId: string
     format: ReceiptExportFormat
@@ -450,12 +516,21 @@ export function TenantPortal() {
   const [remoteTickets, setRemoteTickets] = useState<MaintenanceTicket[]>([])
   const [ticketRefreshKey, setTicketRefreshKey] = useState(0)
 
-  const matches = findUnitsByPhone(workspaces, lookupPhone)
+  const matches = useMemo(
+    () => (tenantSession ? findUnitsByPhone(workspaces, tenantSession.phone) : []),
+    [tenantSession, workspaces],
+  )
+  const requestedUnitId = tenantPortal?.unitId ?? null
+  const requestedUnitMatch =
+    requestedUnitId && matches.some((match) => match.unit.id === requestedUnitId)
+      ? requestedUnitId
+      : null
   const effectiveUnitId =
-    selectedUnitId ?? (matches.length === 1 ? matches[0].unit.id : null)
+    selectedUnitId && matches.some((match) => match.unit.id === selectedUnitId)
+      ? selectedUnitId
+      : requestedUnitMatch ?? (matches.length === 1 ? matches[0].unit.id : null)
   const selectedMatch = findUnitMatch(workspaces, effectiveUnitId)
   const resolvedUnitId = selectedMatch?.unit.id ?? null
-  const requestedUnitMissing = Boolean(tenantPortal?.unitId) && !selectedMatch
   const billing = selectedMatch ? getUnitBillingFor(selectedMatch.unit.id) : undefined
 
   useEffect(() => {
@@ -463,11 +538,10 @@ export function TenantPortal() {
   }, [])
 
   // Load the unit's payments and tickets straight from Supabase whenever the
-  // unit resolves (phone lookup, ?pay= link, or F5), then mirror them into
-  // KodiContext so the balance and repair tracking status survive a refresh.
+  // signed-in tenant's unit resolves, then mirror them into KodiContext so the
+  // balance and repair tracking status survive a refresh.
   useEffect(() => {
     if (!resolvedUnitId) {
-      setRemoteTickets([])
       return
     }
 
@@ -496,46 +570,31 @@ export function TenantPortal() {
     }
   }, [resolvedUnitId, ticketRefreshKey, syncMaintenanceTickets, syncUnitPayments])
 
-  function selectMatch(match: TenantUnitMatch) {
-    setSelectedUnitId(match.unit.id)
-    openTenantPortal({ unitId: match.unit.id, phone: lookupPhone ?? undefined })
+  function handleSignedIn(nextSession: TenantAccountSession) {
+    const signedInMatches = findUnitsByPhone(workspaces, nextSession.phone)
+    const requestedUnit =
+      tenantPortal?.unitId &&
+      signedInMatches.some((match) => match.unit.id === tenantPortal.unitId)
+        ? tenantPortal.unitId
+        : null
+
+    setTenantSession(nextSession)
+    persistTenantSession(nextSession)
+    setSelectedUnitId(requestedUnit)
+    openTenantPortal(requestedUnit ? { unitId: requestedUnit } : {})
   }
 
-  function resetLookup() {
+  function handleSignOut() {
+    setTenantSession(null)
+    persistTenantSession(null)
     setSelectedUnitId(null)
-    setLookupPhone(null)
-    setPhoneInput('')
-    setLookupError('')
+    setRemoteTickets([])
     openTenantPortal({})
   }
 
   function handleDownloadReceipt(paymentId: string) {
     setReceiptExportError('')
     setReceiptExport({ paymentId, format: 'pdf' })
-  }
-
-  function handleLookup(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const normalized = normalizeKenyanPhone(phoneInput)
-
-    if (!normalized) {
-      setLookupError('Enter a valid Kenyan M-Pesa number: 07…, 01…, or +254…')
-      return
-    }
-
-    const found = findUnitsByPhone(workspaces, normalized)
-    setLookupPhone(normalized)
-    setSelectedUnitId(found.length === 1 ? found[0].unit.id : null)
-    setLookupError(
-      found.length === 0
-        ? 'No occupied unit matches that number yet. Confirm it with your caretaker, or try a secondary number on file.'
-        : '',
-    )
-    openTenantPortal(
-      found.length === 1
-        ? { unitId: found[0].unit.id, phone: normalized }
-        : { phone: normalized },
-    )
   }
 
   return (
@@ -564,7 +623,7 @@ export function TenantPortal() {
           <div className="flex items-center gap-sm">
             <StatusBadge tone="success" className="hidden sm:inline-flex">
               <ShieldCheck className="size-3" aria-hidden="true" />
-              No password · No OTP
+              PIN protected · private
             </StatusBadge>
             <button
               type="button"
@@ -587,21 +646,34 @@ export function TenantPortal() {
             {syncError}
           </p>
         ) : null}
-        {selectedMatch && billing ? (
+        {tenantSession && matches.length > 1 ? (
+          <UnitSwitcher
+            matches={matches}
+            activeUnitId={effectiveUnitId}
+            onSelect={setSelectedUnitId}
+          />
+        ) : null}
+        {tenantSession && selectedMatch && billing ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-sm">
               <p className="inline-flex items-center gap-xs text-caption uppercase tracking-wide text-text-muted">
                 <Building2 className="size-3.5 text-accent" aria-hidden="true" />
                 {selectedMatch.property.name} · Unit {selectedMatch.unit.unitNumber}
               </p>
-              <button
-                type="button"
-                onClick={resetLookup}
-                className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
-              >
-                <Search className="size-3" aria-hidden="true" />
-                Look up another number
-              </button>
+              <div className="flex flex-wrap items-center gap-sm">
+                <span className="inline-flex items-center gap-xs text-caption text-text-muted">
+                  <ShieldCheck className="size-3 text-success" aria-hidden="true" />
+                  Signed in as {formatPhone(tenantSession.phone)}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-danger/50 hover:text-danger"
+                >
+                  <LogOut className="size-3" aria-hidden="true" />
+                  Sign Out
+                </button>
+              </div>
             </div>
 
             {receiptExportError ? (
@@ -656,119 +728,25 @@ export function TenantPortal() {
               />
             ) : null}
           </>
+        ) : tenantSession ? (
+          <TenantEmptyState
+            phone={tenantSession.phone}
+            matchCount={matches.length}
+            onSignOut={handleSignOut}
+          />
         ) : (
           <div className="mx-auto max-w-copy">
-            <section className="rounded-lg border border-border bg-surface p-lg shadow-card">
-              <div className="flex items-center gap-sm">
-                <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-text">
-                  <Smartphone className="size-5" aria-hidden="true" />
-                </span>
-                <div>
-                  <p className="text-caption uppercase tracking-wide text-accent">
-                    Zero-login access
-                  </p>
-                  <h1 className="text-title text-primary">Tenant? Check My Bill & Pay</h1>
-                </div>
-              </div>
-
-              <p className="mt-sm text-body text-text-muted">
-                Enter the Kenyan M-Pesa number on your tenancy to see your live statement and
-                pay in seconds. No account, no password, no OTP.
-              </p>
-
-              <form onSubmit={handleLookup} className="mt-md flex flex-col gap-sm sm:flex-row">
-                <label htmlFor="tenant-phone" className="sr-only">
-                  Your Kenyan mobile number
-                </label>
-                <input
-                  id="tenant-phone"
-                  value={phoneInput}
-                  onChange={(event) => {
-                    setPhoneInput(sanitizePhoneInput(event.target.value))
-                    setLookupError('')
-                  }}
-                  placeholder="0712 345 678"
-                  inputMode="tel"
-                  autoComplete="tel"
-                  autoFocus
-                  className={inputClass(Boolean(lookupError))}
-                />
-                <Button type="submit" className="shrink-0">
-                  <Search className="size-4" aria-hidden="true" />
-                  Check My Bill
-                </Button>
-              </form>
-
-              {lookupError ? (
-                <p
-                  role="alert"
-                  className="mt-sm rounded-sm border border-warning/30 bg-warning/10 px-sm py-xs text-caption text-warning"
-                >
-                  {lookupError}
-                </p>
-              ) : null}
-
-              {requestedUnitMissing ? (
-                <p className="mt-sm rounded-sm border border-warning/30 bg-warning/10 px-sm py-xs text-caption text-warning">
-                  We could not find that unit link. It may have been vacated or the link is
-                  incomplete. Use your phone number above instead.
-                </p>
-              ) : null}
-
-              {!lookupError && lookupPhone && matches.length === 0 ? (
-                <p className="mt-sm rounded-sm border border-border bg-background px-sm py-xs text-caption font-normal text-text-muted">
-                  No occupied unit matches {formatPhone(lookupPhone)} yet. Confirm the number
-                  with your caretaker, or try a secondary number on file.
-                </p>
-              ) : null}
-
-              {matches.length > 1 && !selectedUnitId ? (
-                <div className="mt-md">
-                  <p className="text-label text-text">
-                    We found {matches.length} units for {formatPhone(lookupPhone)}. Which one is
-                    yours?
-                  </p>
-                  <ul className="mt-sm space-y-xs">
-                    {matches.map((match) => (
-                      <li key={match.unit.id}>
-                        <button
-                          type="button"
-                          onClick={() => selectMatch(match)}
-                          className="focus-ring flex w-full items-center justify-between gap-sm rounded-md border border-border bg-background p-sm text-left hover:border-accent hover:bg-surface-subtle"
-                        >
-                          <span className="min-w-0">
-                            <span className="block text-label text-text">
-                              {match.property.name} · Unit {match.unit.unitNumber}
-                            </span>
-                            <span className="block truncate text-caption font-normal text-text-muted">
-                              {match.unit.tenantName} ·{' '}
-                              {formatBuildingPhysicalAddress(match.property) ||
-                                match.property.location}
-                            </span>
-                          </span>
-                          <ChevronRight
-                            className="size-4 shrink-0 text-text-muted"
-                            aria-hidden="true"
-                          />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-
-              <p className="mt-md text-caption font-normal text-text-muted">
-                Works with your primary tenant number and any secondary numbers on file (spouse,
-                parent, employer).
-              </p>
-            </section>
+            <TenantAuthCard
+              initialPhone={tenantPortal?.phone ?? ''}
+              onSignedIn={handleSignedIn}
+            />
 
             <section className="mt-lg grid gap-md sm:grid-cols-3">
               {[
                 {
                   icon: ShieldCheck,
-                  title: 'No login friction',
-                  copy: 'Your registered M-Pesa number is the only key you need.',
+                  title: 'Private by default',
+                  copy: 'Your PIN unlocks your balance, receipts, and repair desk — never your phone alone.',
                 },
                 {
                   icon: Receipt,
@@ -804,10 +782,761 @@ export function TenantPortal() {
 
       <footer className="border-t border-border bg-surface">
         <div className="mx-auto flex max-w-page flex-col gap-xs px-md py-lg text-caption font-normal text-text-muted sm:flex-row sm:items-center sm:justify-between lg:px-lg">
-          <span>KodiFlow · Tenant portal · Warm, zero-login self-service.</span>
+          <span>KodiFlow · Tenant portal · Private, PIN-protected self-service.</span>
           <span>Payments are credited to your unit account code automatically.</span>
         </div>
       </footer>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Tenant account access                                               */
+/* ------------------------------------------------------------------ */
+
+function UnitSwitcher({
+  matches,
+  activeUnitId,
+  onSelect,
+}: {
+  matches: TenantUnitMatch[]
+  activeUnitId: string | null
+  onSelect: (unitId: string) => void
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Switch between your units"
+      className="mb-md flex flex-wrap items-center gap-xs rounded-full border border-border bg-surface p-xs shadow-card"
+    >
+      <span className="px-sm text-caption uppercase tracking-wide text-text-muted">
+        Your units
+      </span>
+      {matches.map((match) => {
+        const isActive = match.unit.id === activeUnitId
+
+        return (
+          <button
+            key={match.unit.id}
+            type="button"
+            aria-pressed={isActive}
+            onClick={() => onSelect(match.unit.id)}
+            className={`focus-ring relative rounded-full px-sm py-xs text-caption ${
+              isActive
+                ? 'text-primary-contrast'
+                : 'text-text-muted hover:bg-surface-subtle hover:text-text'
+            }`}
+          >
+            {isActive ? (
+              <motion.span
+                layoutId="tenant-unit-switch-pill"
+                transition={authPillSpring}
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full bg-primary"
+              />
+            ) : null}
+            <span className="relative z-10 inline-flex items-center gap-xs">
+              <Building2 className="size-3" aria-hidden="true" />
+              {match.property.name} · {match.unit.unitNumber}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function TenantEmptyState({
+  phone,
+  matchCount,
+  onSignOut,
+}: {
+  phone: string
+  matchCount: number
+  onSignOut: () => void
+}) {
+  const hasMatches = matchCount > 0
+
+  return (
+    <div className="mx-auto max-w-copy">
+      <section className="rounded-lg border border-border bg-surface p-lg shadow-card">
+        <div className="flex items-center gap-sm">
+          <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-warning/10 text-warning">
+            {hasMatches ? (
+              <Building2 className="size-5" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="size-5" aria-hidden="true" />
+            )}
+          </span>
+          <div>
+            <p className="text-caption uppercase tracking-wide text-accent">Tenant portal</p>
+            <h1 className="text-title text-primary">
+              {hasMatches ? 'Choose your unit' : 'No unit linked yet'}
+            </h1>
+          </div>
+        </div>
+
+        <p className="mt-md text-body text-text-muted">
+          {hasMatches
+            ? `Your number ${formatPhone(phone)} is linked to more than one unit. Pick the unit you want to view from the switcher above.`
+            : `We could not find an occupied unit for ${formatPhone(phone)} right now.`}
+        </p>
+
+        {hasMatches ? null : (
+          <p className="mt-sm text-caption font-normal text-text-muted">
+            If you just moved in, ask your caretaker to add this number to your tenancy. If your
+            tenancy was recently updated, refresh this page in a moment.
+          </p>
+        )}
+
+        <div className="mt-md flex flex-wrap gap-sm">
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-danger/50 hover:text-danger"
+          >
+            <LogOut className="size-3" aria-hidden="true" />
+            Sign Out
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function TenantAuthCard({
+  initialPhone,
+  onSignedIn,
+}: {
+  initialPhone: string
+  onSignedIn: (session: TenantAccountSession) => void
+}) {
+  const [tab, setTab] = useState<TenantAuthTab>('signin')
+  const [phone, setPhone] = useState(initialPhone)
+  const [secret, setSecret] = useState('')
+  const [confirmSecret, setConfirmSecret] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const tabs: { value: TenantAuthTab; label: string; icon: LucideIcon }[] = [
+    { value: 'signin', label: 'Sign In', icon: KeyRound },
+    { value: 'signup', label: 'Create Account', icon: UserPlus },
+    { value: 'pay', label: 'Pay for Someone Else', icon: CreditCard },
+  ]
+
+  function switchTab(nextTab: TenantAuthTab) {
+    setTab(nextTab)
+    setError('')
+    setSecret('')
+    setConfirmSecret('')
+  }
+
+  async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setError('')
+    const normalized = normalizeKenyanPhone(phone)
+
+    if (!normalized) {
+      setError('Enter a valid Kenyan phone number: 07…, 01…, or +254…')
+      return
+    }
+
+    if (secret.length < 4) {
+      setError('Your PIN or password must be at least 4 characters.')
+      return
+    }
+
+    if (tab === 'signup' && secret !== confirmSecret) {
+      setError('The PIN / password entries do not match.')
+      return
+    }
+
+    if (!supabase) {
+      setError('Cloud sign-in is not configured. Add Supabase environment variables.')
+      return
+    }
+
+    setBusy(true)
+
+    try {
+      const { data, error: rpcError } = await supabase.rpc(
+        tab === 'signup' ? 'register_tenant_account' : 'login_tenant_account',
+        { p_phone: normalized, p_secret: secret },
+      )
+
+      if (rpcError) {
+        // Show the exact Supabase message: phone not on a unit, account
+        // already exists, wrong PIN, and so on.
+        setError(rpcError.message)
+        return
+      }
+
+      setSecret('')
+      setConfirmSecret('')
+      onSignedIn(sessionFromRpc(normalized, data))
+    } catch (authError) {
+      setError(
+        authError instanceof Error
+          ? authError.message
+          : 'Could not reach the tenant account service. Try again.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="rounded-lg border border-border bg-surface p-lg shadow-card">
+      <div className="flex items-center gap-sm">
+        <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-text">
+          <Smartphone className="size-5" aria-hidden="true" />
+        </span>
+        <div>
+          <p className="text-caption uppercase tracking-wide text-accent">Tenant portal</p>
+          <h1 className="text-title text-primary">Your unit, protected by your PIN</h1>
+        </div>
+      </div>
+
+      <p className="mt-sm text-body text-text-muted">
+        Sign in with the phone number on your tenancy and your PIN or password. Your balance,
+        receipts, and repair history never open from a phone number alone.
+      </p>
+
+      <div
+        role="tablist"
+        aria-label="Tenant portal access"
+        className="mt-md flex flex-wrap gap-xs rounded-full border border-border bg-surface-subtle p-xs"
+      >
+        {tabs.map((option) => {
+          const Icon = option.icon
+          const isActive = tab === option.value
+
+          return (
+            <button
+              key={option.value}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => switchTab(option.value)}
+              className={`focus-ring relative min-w-0 flex-1 rounded-full px-sm py-xs text-caption ${
+                isActive ? 'text-primary-contrast' : 'text-text-muted hover:text-text'
+              }`}
+            >
+              {isActive ? (
+                <motion.span
+                  layoutId="tenant-auth-tab-pill"
+                  transition={authPillSpring}
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-full bg-primary"
+                />
+              ) : null}
+              <span className="relative z-10 inline-flex items-center justify-center gap-xs whitespace-nowrap">
+                <Icon className="size-3.5" aria-hidden="true" />
+                {option.label}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+
+      {tab === 'pay' ? (
+        <BlindPayCard />
+      ) : (
+        <form
+          onSubmit={(event) => {
+            void handleAuthSubmit(event)
+          }}
+          className="mt-md space-y-md"
+        >
+          <div>
+            <label htmlFor="tenant-account-phone" className="text-caption text-text-muted">
+              Phone Number
+            </label>
+            <input
+              id="tenant-account-phone"
+              value={phone}
+              onChange={(event) => {
+                setPhone(sanitizePhoneInput(event.target.value))
+                setError('')
+              }}
+              inputMode="tel"
+              autoComplete="tel"
+              placeholder="0712 345 678"
+              autoFocus
+              className={`${inputClass(Boolean(error))} mt-xs`}
+            />
+            <p className="mt-xs text-caption font-normal text-text-muted">
+              Accepted formats: 07…, 01…, or +254…
+            </p>
+          </div>
+
+          <div>
+            <label htmlFor="tenant-account-secret" className="text-caption text-text-muted">
+              {tab === 'signup' ? 'Create PIN / Password' : 'PIN / Password'}
+            </label>
+            <input
+              id="tenant-account-secret"
+              type="password"
+              value={secret}
+              onChange={(event) => {
+                setSecret(event.target.value)
+                setError('')
+              }}
+              autoComplete={tab === 'signup' ? 'new-password' : 'current-password'}
+              placeholder="At least 4 characters"
+              className={`${inputClass(Boolean(error))} mt-xs`}
+            />
+          </div>
+
+          {tab === 'signup' ? (
+            <div>
+              <label htmlFor="tenant-account-confirm" className="text-caption text-text-muted">
+                Confirm PIN / Password
+              </label>
+              <input
+                id="tenant-account-confirm"
+                type="password"
+                value={confirmSecret}
+                onChange={(event) => {
+                  setConfirmSecret(event.target.value)
+                  setError('')
+                }}
+                autoComplete="new-password"
+                placeholder="Repeat it exactly"
+                className={`${inputClass(Boolean(error))} mt-xs`}
+              />
+            </div>
+          ) : null}
+
+          {error ? (
+            <p
+              role="alert"
+              className="rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption font-normal text-danger"
+            >
+              {error}
+            </p>
+          ) : null}
+
+          <Button
+            type="submit"
+            disabled={busy}
+            className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+          >
+            {busy ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            ) : tab === 'signup' ? (
+              <UserPlus className="size-4" aria-hidden="true" />
+            ) : (
+              <KeyRound className="size-4" aria-hidden="true" />
+            )}
+            {busy ? 'Please wait…' : tab === 'signup' ? 'Create My Account' : 'Sign In'}
+          </Button>
+
+          <p className="text-caption font-normal text-text-muted">
+            {tab === 'signup'
+              ? 'Use the phone number your landlord has on your tenancy (primary or secondary).'
+              : 'Forgot your PIN? Ask your landlord or caretaker to reset your tenant account, then create a new one.'}
+          </p>
+        </form>
+      )}
+    </section>
+  )
+}
+
+type BlindPayStage =
+  | 'idle'
+  | 'sending'
+  | 'prompt'
+  | 'processing'
+  | 'pending'
+  | 'success'
+  | 'error'
+
+interface BlindPayReceipt {
+  reference: string
+  amount: number
+  unitCode: string
+  buildingName: string
+}
+
+interface BlindPayPending {
+  unitId: string
+  unitCode: string
+  buildingName: string
+  amount: number
+  phone: string
+}
+
+function BlindPayCard() {
+  const { workspaces, recordPayment } = useKodi()
+  const buildings = useMemo(
+    () => workspaces.flatMap((workspace) => workspace.properties),
+    [workspaces],
+  )
+  const [buildingId, setBuildingId] = useState(buildings[0]?.id ?? '')
+  const [unitCode, setUnitCode] = useState('')
+  const [amountInput, setAmountInput] = useState('')
+  const [payerPhone, setPayerPhone] = useState('')
+  const [stage, setStage] = useState<BlindPayStage>('idle')
+  const [message, setMessage] = useState('')
+  const [pin, setPin] = useState('')
+  const [receipt, setReceipt] = useState<BlindPayReceipt | null>(null)
+  const [pending, setPending] = useState<BlindPayPending | null>(null)
+  const activeBuildingId = buildings.some((candidate) => candidate.id === buildingId)
+    ? buildingId
+    : buildings[0]?.id ?? ''
+  const building =
+    buildings.find((candidate) => candidate.id === activeBuildingId) ?? null
+  const amount = Number(amountInput)
+  const busy = stage === 'sending' || stage === 'processing'
+
+  function resolveUnit(): Unit | null {
+    if (!building) {
+      return null
+    }
+
+    const code = unitCode.trim().toUpperCase()
+    return (
+      building.units.find((unit) => unit.unitNumber.trim().toUpperCase() === code) ?? null
+    )
+  }
+
+  async function startPush() {
+    setReceipt(null)
+    setMessage('')
+    const phone = normalizeKenyanPhone(payerPhone)
+
+    if (!building) {
+      setStage('error')
+      setMessage('Select the building you are paying for.')
+      return
+    }
+
+    if (!unitCode.trim()) {
+      setStage('error')
+      setMessage('Enter the unit code, e.g. A2.')
+      return
+    }
+
+    const unit = resolveUnit()
+
+    if (!unit) {
+      setStage('error')
+      setMessage(
+        `No unit "${unitCode.trim()}" was found in ${building.name}. Confirm the unit code with the tenant.`,
+      )
+      return
+    }
+
+    if (!phone) {
+      setStage('error')
+      setMessage('Enter a valid Kenyan M-Pesa number: 07…, 01…, or +254…')
+      return
+    }
+
+    if (!Number.isFinite(amount) || amount < 1) {
+      setStage('error')
+      setMessage('Enter an amount of at least KES 1.')
+      return
+    }
+
+    setStage('sending')
+    setMessage(`Requesting STK push to ${formatPhone(phone)}…`)
+
+    const request: BlindPayPending = {
+      unitId: unit.id,
+      unitCode: unit.unitNumber,
+      buildingName: building.name,
+      amount,
+      phone,
+    }
+    setPending(request)
+
+    if (!supabase) {
+      await sleep(900)
+      setPin('')
+      setStage('prompt')
+      setMessage(
+        `Sandbox STK prompt sent to ${formatPhone(phone)}. Enter your PIN to authorize ${formatKes(
+          request.amount,
+        )} for Unit ${request.unitCode}.`,
+      )
+      return
+    }
+
+    try {
+      const { data, error } = await supabase.functions.invoke('mpesa-stk-push', {
+        body: {
+          unitId: request.unitId,
+          unitCode: request.unitCode,
+          amount: request.amount,
+          phone: request.phone,
+          payerName: null,
+        },
+      })
+
+      if (error) {
+        throw error
+      }
+
+      const payload = (data ?? {}) as { CheckoutRequestID?: unknown }
+
+      if (typeof payload.CheckoutRequestID !== 'string' || !payload.CheckoutRequestID) {
+        throw new Error('No CheckoutRequestID returned.')
+      }
+
+      setStage('pending')
+      setMessage(
+        'STK push sent. Enter your M-Pesa PIN on your phone; the unit is credited automatically when Safaricom confirms.',
+      )
+    } catch (pushError) {
+      await sleep(900)
+      setPin('')
+      setStage('prompt')
+      setMessage(
+        `Live STK push is unavailable (${
+          pushError instanceof Error ? pushError.message : 'unknown error'
+        }). Running a sandbox prompt instead: enter your PIN to authorize ${formatKes(
+          request.amount,
+        )} for Unit ${request.unitCode}.`,
+      )
+    }
+  }
+
+  async function confirmSandboxPin() {
+    if (!pending) {
+      setStage('error')
+      setMessage('Send the STK prompt again.')
+      return
+    }
+
+    if (!/^\d{4}$/.test(pin)) {
+      setMessage('Enter your 4-digit M-Pesa PIN.')
+      return
+    }
+
+    setStage('processing')
+    setMessage('Confirming with Safaricom Daraja…')
+    await sleep(1200)
+
+    try {
+      const reference = generateMpesaReceipt()
+      const payment = recordPayment({
+        unitId: pending.unitId,
+        amount: pending.amount,
+        reference,
+        method: 'M-Pesa',
+        recordedBy: `M-Pesa STK · ${formatPhone(pending.phone)}`,
+      })
+
+      await payment.saved
+
+      setReceipt({
+        reference,
+        amount: pending.amount,
+        unitCode: pending.unitCode,
+        buildingName: pending.buildingName,
+      })
+      setStage('success')
+      setMessage('Payment received.')
+      setPin('')
+      setPending(null)
+      setAmountInput('')
+    } catch (payError) {
+      setStage('error')
+      setMessage(
+        payError instanceof Error ? payError.message : 'The payment could not be posted.',
+      )
+    }
+  }
+
+  return (
+    <div className="mt-md space-y-md">
+      <p className="rounded-sm border border-accent/40 bg-accent-soft px-sm py-xs text-caption font-normal text-accent-text">
+        Paying for a parent, spouse, or employee? This sends an M-Pesa STK push to the unit
+        account without showing their balance, bill, receipts, or repair history.
+      </p>
+
+      <div className="grid gap-md sm:grid-cols-2">
+        <div>
+          <label htmlFor="blind-pay-building" className="text-caption text-text-muted">
+            Building
+          </label>
+          <select
+            id="blind-pay-building"
+            value={activeBuildingId}
+            onChange={(event) => {
+              setBuildingId(event.target.value)
+              setStage('idle')
+              setMessage('')
+            }}
+            className={`${inputClass()} mt-xs`}
+          >
+            {buildings.length === 0 ? <option value="">No buildings available</option> : null}
+            {buildings.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="blind-pay-unit" className="text-caption text-text-muted">
+            Unit Code
+          </label>
+          <input
+            id="blind-pay-unit"
+            value={unitCode}
+            onChange={(event) => {
+              setUnitCode(event.target.value.toUpperCase())
+              setStage('idle')
+              setMessage('')
+            }}
+            placeholder="e.g. A2"
+            className={`${inputClass()} mt-xs font-mono uppercase`}
+          />
+        </div>
+
+        <div>
+          <label htmlFor="blind-pay-amount" className="text-caption text-text-muted">
+            Amount (KES)
+          </label>
+          <input
+            id="blind-pay-amount"
+            value={amountInput}
+            onChange={(event) => {
+              setAmountInput(sanitizeAmountInput(event.target.value))
+              setStage('idle')
+              setMessage('')
+            }}
+            inputMode="decimal"
+            placeholder="e.g. 5000"
+            className={`${inputClass()} mt-xs font-mono text-amount tabular-nums`}
+          />
+        </div>
+
+        <div>
+          <label htmlFor="blind-pay-phone" className="text-caption text-text-muted">
+            Your M-Pesa Number
+          </label>
+          <input
+            id="blind-pay-phone"
+            value={payerPhone}
+            onChange={(event) => {
+              setPayerPhone(sanitizePhoneInput(event.target.value))
+              setStage('idle')
+              setMessage('')
+            }}
+            inputMode="tel"
+            autoComplete="tel"
+            placeholder="0712 345 678"
+            className={`${inputClass()} mt-xs`}
+          />
+        </div>
+      </div>
+
+      {stage !== 'prompt' && stage !== 'success' ? (
+        <Button
+          onClick={() => {
+            void startPush()
+          }}
+          disabled={busy}
+          className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+        >
+          {busy ? (
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Smartphone className="size-4" aria-hidden="true" />
+          )}
+          {busy
+            ? 'Sending STK Push…'
+            : `Send STK Push${
+                Number.isFinite(amount) && amount > 0 ? ` · ${formatKes(amount)}` : ''
+              }`}
+        </Button>
+      ) : null}
+
+      {stage === 'prompt' ? (
+        <div className="rounded-md border border-accent/40 bg-accent-soft p-md">
+          <p className="text-caption uppercase tracking-wide text-accent-text">
+            M-PESA · simulated prompt
+          </p>
+          <p className="mt-xs text-label text-accent-text">
+            Pay {formatKes(pending?.amount ?? amount)} for Unit{' '}
+            {(pending?.unitCode ?? unitCode.trim().toUpperCase()) || 'your unit'}?
+          </p>
+          <input
+            value={pin}
+            onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 4))}
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            placeholder="••••"
+            aria-label="Simulated M-Pesa PIN"
+            className="focus-ring mt-sm w-full rounded-sm border border-accent/40 bg-surface px-sm py-sm text-center font-mono text-kpi tracking-[0.5em] text-text"
+          />
+          <div className="mt-sm flex flex-col gap-xs sm:flex-row">
+            <Button
+              onClick={() => {
+                void confirmSandboxPin()
+              }}
+              className="flex-1"
+            >
+              Confirm Payment
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setStage('idle')
+                setMessage('STK prompt cancelled.')
+                setPin('')
+                setPending(null)
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {stage === 'pending' ? (
+        <div className="rounded-md border border-warning/40 bg-warning/10 p-md">
+          <p className="flex items-center gap-sm text-label text-warning">
+            <Loader2 className="size-4 animate-pulse" aria-hidden="true" />
+            Waiting for M-Pesa confirmation…
+          </p>
+        </div>
+      ) : null}
+
+      {stage === 'success' && receipt ? (
+        <div className="rounded-md border border-success/30 bg-success/10 p-md">
+          <p className="flex items-center gap-sm text-label text-success">
+            <CheckCircle2 className="size-4" aria-hidden="true" />
+            Payment received · {formatKes(receipt.amount)}
+          </p>
+          <p className="mt-xs text-caption font-normal text-text-muted">
+            {receipt.buildingName} · Unit {receipt.unitCode} · M-Pesa ref{' '}
+            <span className="font-mono text-text">{receipt.reference}</span>.
+          </p>
+          <p className="mt-xs text-caption font-normal text-text-muted">
+            The unit account is credited automatically. No tenant details were shown to the
+            payer.
+          </p>
+        </div>
+      ) : null}
+
+      {message && stage !== 'success' ? (
+        <p
+          role="status"
+          className={`rounded-sm border px-sm py-xs text-caption font-normal ${
+            stage === 'error'
+              ? 'border-danger/30 bg-danger/10 text-danger'
+              : 'border-border bg-background text-text-muted'
+          }`}
+        >
+          {message}
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -1573,7 +2302,9 @@ function MaintenanceCard({
 
     // Supabase rows win: they carry the caretaker acknowledgment and notes.
     for (const ticket of remoteTickets) {
-      merged.set(ticket.id, ticket)
+      if (ticket.unitId === unitId) {
+        merged.set(ticket.id, ticket)
+      }
     }
 
     return [...merged.values()].sort(

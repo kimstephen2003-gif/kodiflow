@@ -9,7 +9,6 @@ import {
   KeyRound,
   LayoutDashboard,
   MessageCircle,
-  Search,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -493,16 +492,17 @@ function TenantLookupCard() {
           <Smartphone className="size-3.5" aria-hidden="true" />
           Tenant self-service
         </span>
-        <h2 className="mt-sm text-title text-primary">Tenant? Check My Bill & Pay</h2>
+        <h2 className="mt-sm text-title text-primary">Tenant? Sign In to Your Portal</h2>
         <p className="mt-xs max-w-copy text-body text-text-muted">
-          No password. No OTP. Enter the M-Pesa number on your tenancy and KodiFlow opens your
-          live statement, receipts, and repair desk.
+          Use the phone number on your tenancy plus a 4+ character PIN or password. First time
+          here? Create an account in seconds and keep your balance, receipts, and repairs
+          private.
         </p>
       </div>
 
       <div className="md:col-span-6">
         <label htmlFor="homepage-tenant-phone" className="text-caption text-text-muted">
-          Your Kenyan mobile number
+          Phone number on your tenancy
         </label>
         <div className="mt-xs flex flex-col gap-sm sm:flex-row">
           <input
@@ -520,8 +520,8 @@ function TenantLookupCard() {
             }`}
           />
           <Button type="submit" pressable className="shrink-0">
-            <Search className="size-4" aria-hidden="true" />
-            Check My Bill
+            <KeyRound className="size-4" aria-hidden="true" />
+            Open Tenant Portal
           </Button>
         </div>
         {error ? (
@@ -531,7 +531,7 @@ function TenantLookupCard() {
         ) : null}
         <p className="mt-xs flex items-center gap-xs text-caption font-normal text-text-muted">
           <ShieldCheck className="size-3.5 text-success" aria-hidden="true" />
-          Works with primary and secondary numbers on file.
+          Nothing is shown until you sign in with your PIN.
         </p>
       </div>
     </form>

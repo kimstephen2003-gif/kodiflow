@@ -19,6 +19,7 @@ import {
 import { buildPropertyBilling, buildUnitBilling, isPaymentInCycle } from '../lib/billing'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
 import { supabase } from '../lib/supabase'
+import { normalizeKenyanPhone } from '../lib/validation'
 import type {
   AddCaretakerStaffInput,
   AddExpenseInput,
@@ -50,6 +51,7 @@ import type {
   PropertyMetrics,
   RapidMeterReadingInput,
   RecordPaymentInput,
+  ResetTenantAccountInput,
   Role,
   SettlementType,
   SubmitMaintenanceTicketInput,
@@ -131,6 +133,7 @@ export interface KodiContextValue {
   ) => Workspace
   recordPayment: (input: RecordPaymentInput) => Payment & { saved: Promise<void> }
   deletePayment: (paymentId: string) => void
+  resetTenantAccount: (input: ResetTenantAccountInput) => Promise<void>
   previewBillingCycle: () => BillingCycleSummary
   startNewBillingCycle: () => Promise<BillingCycleSummary>
   submitMeterReading: (input: SubmitMeterReadingInput) => void
@@ -1609,10 +1612,11 @@ interface PublicSnapshot {
   maintenanceTickets?: MaintenanceTicket[]
 }
 
-// The zero-login tenant portal has no session, so it reads the shared portfolio
-// rows (allowed by the anon RLS policies). Properties are the root of the read:
-// account metadata is optional, so a missing owner_accounts row never hides a
-// real building from a tenant lookup.
+// The tenant portal signs in with its own phone account (not a Supabase auth
+// session), so it reads the shared portfolio rows (allowed by the anon RLS
+// policies). Properties are the root of the read: account metadata is
+// optional, so a missing owner_accounts row never hides a real building from a
+// tenant lookup.
 async function fetchPublicSnapshot(client: SupabaseClient): Promise<PublicSnapshot> {
   const { data: propertyData, error: propertyError } = await client
     .from('properties')
@@ -2049,7 +2053,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     }
   }, [user])
 
-  // Load the shared portfolio for the zero-login tenant portal (no session).
+  // Load the shared portfolio for the tenant portal (no Supabase session).
   // Runs once per page load, and again only if a signed-in owner signs out.
   const tenantMode = tenantPortal !== null
 
@@ -2638,13 +2642,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         params.delete('pay')
       }
 
-      if (request.phone) {
-        params.set('phone', request.phone)
-      } else {
-        params.delete('phone')
-      }
+      // Never keep a phone number in the URL: it is only a prefill hint and
+      // must not be treated as proof of identity after a refresh.
+      params.delete('phone')
 
-      if (!request.unitId && !request.phone) {
+      if (!request.unitId) {
         params.set('tenant', '1')
       }
     })
@@ -2835,6 +2837,42 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       }
     },
     [payments, user, workspaces],
+  )
+
+  const resetTenantAccount = useCallback(
+    async (input: ResetTenantAccountInput) => {
+      const normalized = normalizeKenyanPhone(input.phone)
+
+      if (!normalized) {
+        throw new Error('This unit has no valid tenant phone number on file.')
+      }
+
+      if (supabase && !user) {
+        throw new Error('Sign in to your owner account before resetting a tenant account.')
+      }
+
+      if (supabase) {
+        const { error } = await supabase
+          .from('tenant_accounts')
+          .delete()
+          .eq('phone', normalized)
+
+        if (error && !isMissingTableError(error.message)) {
+          throw new Error(error.message)
+        }
+      }
+
+      logAudit({
+        buildingId: input.buildingId ?? activeProperty.id,
+        unitId: input.unitId,
+        unitCode: input.unitCode,
+        actionType: 'unit_update',
+        summary: `Tenant account reset for +${normalized}${
+          input.unitCode ? ` (Unit ${input.unitCode})` : ''
+        }. The tenant can create a new PIN.`,
+      })
+    },
+    [activeProperty.id, logAudit, user],
   )
 
   const submitMeterReading = useCallback(
@@ -3330,7 +3368,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           }
 
           // The row may not exist in the cloud yet (submitted offline or from a
-          // zero-login tenant session), so upsert instead of losing the update.
+          // tenant-account session), so upsert instead of losing the update.
           const updatedRows = (result.data ?? []) as { id: string }[]
 
           if (!result.error && !needsFreshId && updatedRows.length === 0) {
@@ -4865,6 +4903,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     createWorkspace,
     recordPayment,
     deletePayment,
+    resetTenantAccount,
     previewBillingCycle,
     startNewBillingCycle,
     submitMeterReading,

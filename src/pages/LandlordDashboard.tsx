@@ -2696,7 +2696,7 @@ function RepairsDrawer({ onClose }: { onClose: () => void }) {
         {tickets.length === 0 ? (
           <p className="rounded-md border border-border bg-background p-md text-caption font-normal text-text-muted">
             No repair tickets for this building yet. Tenants can report issues from their
-            zero-login portal.
+            tenant portal.
           </p>
         ) : (
           <ul className="max-h-[28rem] space-y-sm overflow-y-auto pr-xs">

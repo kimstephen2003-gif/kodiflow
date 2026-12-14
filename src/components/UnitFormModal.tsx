@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { Button } from './Button'
+import { ConfirmDeleteButton } from './ConfirmDeleteButton'
 import { useKodi } from '../context/KodiContext'
 import { supabase } from '../lib/supabase'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
@@ -134,12 +135,18 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
     updateUnit,
     vacateUnit,
     getUnitBilling,
+    resetTenantAccount,
     user,
   } = useKodi()
   const existing = unitId
     ? findUnitInPortfolio(activeWorkspace.properties, unitId) ??
       findUnitInPortfolio([activeProperty], unitId)
     : undefined
+  const existingProperty = existing
+    ? (activeWorkspace.properties.find((property) =>
+        property.units.some((unit) => unit.id === existing.id),
+      ) ?? activeProperty)
+    : null
   const isEdit = Boolean(existing)
   const [unitNumber, setUnitNumber] = useState(existing?.unitNumber ?? '')
   const [floor, setFloor] = useState(existing ? String(existing.floor) : '1')
@@ -195,6 +202,9 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
     existing ? String(existing.securityDepositHeld) : '',
   )
   const [settlementError, setSettlementError] = useState('')
+  const [accountResetMessage, setAccountResetMessage] = useState('')
+  const [accountResetError, setAccountResetError] = useState('')
+  const [accountResetBusy, setAccountResetBusy] = useState(false)
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -281,6 +291,36 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
       setSettlementError(
         error instanceof Error ? error.message : 'Could not settle the deposit.',
       )
+    }
+  }
+
+  async function handleResetTenantAccount() {
+    if (!existing) {
+      return
+    }
+
+    setAccountResetMessage('')
+    setAccountResetError('')
+    setAccountResetBusy(true)
+
+    try {
+      await resetTenantAccount({
+        phone: tenantPhone,
+        unitId: existing.id,
+        unitCode: existing.unitNumber,
+        buildingId: existingProperty?.id ?? activeProperty.id,
+      })
+      setAccountResetMessage(
+        'Tenant account reset. The tenant can now create a new PIN / password.',
+      )
+    } catch (resetError) {
+      setAccountResetError(
+        resetError instanceof Error
+          ? resetError.message
+          : 'Could not reset the tenant account.',
+      )
+    } finally {
+      setAccountResetBusy(false)
     }
   }
 
@@ -1294,6 +1334,41 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
               ) : null}
             </div>
           </div>
+
+          {isEdit && existing ? (
+            <div className="rounded-md border border-border bg-background p-sm">
+              <div className="flex flex-wrap items-center justify-between gap-sm">
+                <div className="min-w-0">
+                  <p className="text-label text-text">Tenant sign-in account</p>
+                  <p className="text-caption font-normal text-text-muted">
+                    {normalizeKenyanPhone(tenantPhone)
+                      ? `Reset the PIN / password for ${tenantPhone.trim()}. The tenant can create a fresh one right away.`
+                      : 'Add a valid primary tenant phone to manage their sign-in account.'}
+                  </p>
+                </div>
+                {normalizeKenyanPhone(tenantPhone) ? (
+                  <ConfirmDeleteButton
+                    onConfirm={() => {
+                      void handleResetTenantAccount()
+                    }}
+                    label="Reset Tenant Account"
+                    confirmLabel="Confirm Reset?"
+                    ariaLabel={`Reset tenant account for unit ${existing.unitNumber}`}
+                    className="shrink-0"
+                  />
+                ) : null}
+              </div>
+              {accountResetBusy ? (
+                <p className="mt-xs text-caption text-text-muted">Resetting…</p>
+              ) : null}
+              {accountResetMessage ? (
+                <p className="mt-xs text-caption text-success">{accountResetMessage}</p>
+              ) : null}
+              {accountResetError ? (
+                <p className="mt-xs text-caption text-danger">{accountResetError}</p>
+              ) : null}
+            </div>
+          ) : null}
 
           <fieldset className="rounded-md border border-border p-sm">
             <legend className="px-xs text-caption uppercase tracking-wide text-text-muted">
