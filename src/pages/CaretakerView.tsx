@@ -913,7 +913,7 @@ function CaretakerGate({ onLandlordUnlock }: { onLandlordUnlock: () => void }) {
     const limit = checkRateLimit(`caretaker-pin:${activeProperty.id}`, 5, 60_000)
 
     if (!limit.allowed) {
-      const seconds = Math.max(1, Math.ceil(limit.retryAfterMs / 1000))
+      const seconds = Math.max(1, limit.retryAfterSeconds)
       setCooldown(seconds)
       setError(`Too many attempts. Try again in ${seconds}s.`)
       setPin('')

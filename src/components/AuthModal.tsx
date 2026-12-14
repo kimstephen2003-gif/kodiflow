@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { Button } from './Button'
 import { useKodi } from '../context/KodiContext'
+import { checkRateLimit, resetRateLimit } from '../lib/security'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -52,6 +53,11 @@ export function AuthModal() {
   const [info, setInfo] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [forgotBusy, setForgotBusy] = useState(false)
+  const [lockout, setLockout] = useState<{
+    mode: 'signin' | 'signup'
+    message: string
+    seconds: number
+  } | null>(null)
   const [recoveryOpen, setRecoveryOpen] = useState(() => {
     if (typeof window === 'undefined' || !supabase) {
       return false
@@ -78,6 +84,22 @@ export function AuthModal() {
     setFormError('')
     setInfo('')
   }, [isAuthModalOpen])
+
+  useEffect(() => {
+    if (!lockout || lockout.seconds <= 0) {
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      setLockout((current) =>
+        current ? { ...current, seconds: Math.max(0, current.seconds - 1) } : current,
+      )
+    }, 1000)
+
+    return () => window.clearTimeout(timer)
+  }, [lockout])
+
+  const isLockedOut = Boolean(lockout && lockout.seconds > 0 && lockout.mode === authMode)
 
   useEffect(() => {
     if (!isAuthModalOpen) {
@@ -130,6 +152,19 @@ export function AuthModal() {
 
     if (!supabase) {
       setFormError('Cloud sign-in is not configured. Add Supabase environment variables.')
+      return
+    }
+
+    const resetLimit = checkRateLimit(
+      `owner_password_reset:${trimmedEmail.toLowerCase()}`,
+      3,
+      60_000,
+    )
+
+    if (!resetLimit.allowed) {
+      setFormError(
+        `Too many password reset attempts. Try again in ${resetLimit.retryAfterSeconds}s.`,
+      )
       return
     }
 
@@ -200,6 +235,11 @@ export function AuthModal() {
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
+
+    if (isLockedOut) {
+      return
+    }
+
     const nextErrors: FieldErrors = {}
 
     if (authMode === 'signup' && !ownerName.trim()) {
@@ -224,6 +264,37 @@ export function AuthModal() {
       return
     }
 
+    const normalizedEmail = email.trim().toLowerCase()
+
+    if (authMode === 'signin') {
+      const emailLimit = checkRateLimit(`owner_signin:${normalizedEmail}`, 5, 60_000)
+      const deviceLimit = checkRateLimit('owner_signin_device', 8, 60_000)
+
+      if (!emailLimit.allowed || !deviceLimit.allowed) {
+        const retryAfterSeconds = Math.max(
+          1,
+          !emailLimit.allowed ? emailLimit.retryAfterSeconds : deviceLimit.retryAfterSeconds,
+        )
+        setLockout({
+          mode: 'signin',
+          message: 'Too many failed sign-in attempts.',
+          seconds: retryAfterSeconds,
+        })
+        return
+      }
+    } else {
+      const signupLimit = checkRateLimit(`owner_signup:${normalizedEmail}`, 3, 60_000)
+
+      if (!signupLimit.allowed) {
+        setLockout({
+          mode: 'signup',
+          message: 'Too many sign-up attempts.',
+          seconds: signupLimit.retryAfterSeconds,
+        })
+        return
+      }
+    }
+
     setIsSubmitting(true)
     setFormError('')
     setInfo('')
@@ -231,6 +302,9 @@ export function AuthModal() {
     try {
       if (authMode === 'signin') {
         await signIn(email, password)
+        resetRateLimit(`owner_signin:${normalizedEmail}`)
+        resetRateLimit('owner_signin_device')
+        setLockout(null)
         closeAuthModal()
         setActivePage('workspace')
       } else {
@@ -255,6 +329,11 @@ export function AuthModal() {
       setIsSubmitting(false)
     }
   }
+
+  const alertMessage =
+    lockout && lockout.seconds > 0
+      ? `${lockout.message} Try again in ${lockout.seconds}s.`
+      : formError
 
   return (
     <>
@@ -505,7 +584,7 @@ export function AuthModal() {
                 </div>
               ) : null}
 
-              {formError ? (
+              {alertMessage ? (
                 <motion.p
                   initial={{ opacity: 0, y: -4 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -513,7 +592,7 @@ export function AuthModal() {
                   className="flex items-start gap-xs rounded-sm border border-danger/30 bg-danger/10 p-sm text-caption text-danger"
                 >
                   <AlertCircle className="mt-px size-4 shrink-0" aria-hidden="true" />
-                  {formError}
+                  {alertMessage}
                 </motion.p>
               ) : null}
 
@@ -528,7 +607,7 @@ export function AuthModal() {
 
               <Button
                 type="submit"
-                disabled={!isSupabaseConfigured || isSubmitting}
+                disabled={!isSupabaseConfigured || isSubmitting || isLockedOut}
                 className="w-full"
               >
                 {isSubmitting ? (
