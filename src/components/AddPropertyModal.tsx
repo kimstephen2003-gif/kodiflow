@@ -556,7 +556,13 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                 <select
                   id="building-settlement-type"
                   value={settlementType}
-                  onChange={(event) => setSettlementType(event.target.value as SettlementType)}
+                  onChange={(event) => {
+                    const nextType = event.target.value as SettlementType
+                    setSettlementType(nextType)
+                    if (nextType !== 'bank') {
+                      setPayingBank('')
+                    }
+                  }}
                   className={`${inputBase} ${inputOk}`}
                 >
                   <option value="bank">Bank Account</option>
@@ -565,28 +571,34 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                 </select>
               </div>
 
-              <div>
-                <label htmlFor="building-paying-bank" className="text-caption text-text-muted">
-                  Paying Bank
-                </label>
-                <select
-                  id="building-paying-bank"
-                  value={payingBank}
-                  onChange={(event) => setPayingBank(event.target.value)}
-                  className={`${inputBase} ${inputOk}`}
-                >
-                  <option value="">Select a bank</option>
-                  {KENYAN_BANKS.map((bank) => (
-                    <option key={bank.name} value={bank.name}>
-                      {bank.name} · Paybill {bank.paybill}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {settlementType === 'bank' ? (
+                <div>
+                  <label htmlFor="building-paying-bank" className="text-caption text-text-muted">
+                    Paying Bank
+                  </label>
+                  <select
+                    id="building-paying-bank"
+                    value={payingBank}
+                    onChange={(event) => setPayingBank(event.target.value)}
+                    className={`${inputBase} ${inputOk}`}
+                  >
+                    <option value="">Select a bank</option>
+                    {KENYAN_BANKS.map((bank) => (
+                      <option key={bank.name} value={bank.name}>
+                        {bank.name} · Paybill {bank.paybill}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
 
               <div>
                 <label htmlFor="building-account" className="text-caption text-text-muted">
-                  Account / Shortcode
+                  {settlementType === 'bank'
+                    ? 'Bank Account Number'
+                    : settlementType === 'paybill'
+                      ? 'M-Pesa Paybill Number'
+                      : 'Buy Goods Till Number'}
                 </label>
                 <input
                   id="building-account"
@@ -601,7 +613,11 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
                   }}
                   inputMode="numeric"
                   placeholder={
-                    settlementType === 'bank' ? 'e.g. 0112345678' : 'e.g. 522522'
+                    settlementType === 'bank'
+                      ? 'e.g. 1234567890'
+                      : settlementType === 'paybill'
+                        ? 'e.g. 4123456'
+                        : 'e.g. 5678901'
                   }
                   aria-invalid={Boolean(errors.accountOrShortcode)}
                   aria-describedby={

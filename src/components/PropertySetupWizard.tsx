@@ -916,7 +916,13 @@ export function PropertySetupWizard({ onClose }: PropertySetupWizardProps) {
               <select
                 id="wizard-settlement"
                 value={settlementType}
-                onChange={(event) => setSettlementType(event.target.value as SettlementType)}
+                onChange={(event) => {
+                  const nextType = event.target.value as SettlementType
+                  setSettlementType(nextType)
+                  if (nextType !== 'bank') {
+                    setPayingBank('')
+                  }
+                }}
                 className={fieldClass(false)}
               >
                 <option value="bank">Bank Account</option>
@@ -925,28 +931,34 @@ export function PropertySetupWizard({ onClose }: PropertySetupWizardProps) {
               </select>
             </div>
 
-            <div>
-              <label htmlFor="wizard-bank" className="text-caption text-text-muted">
-                Paying Bank
-              </label>
-              <select
-                id="wizard-bank"
-                value={payingBank}
-                onChange={(event) => setPayingBank(event.target.value)}
-                className={fieldClass(false)}
-              >
-                <option value="">Select a bank</option>
-                {KENYAN_BANKS.map((bank) => (
-                  <option key={bank.name} value={bank.name}>
-                    {bank.name} · Paybill {bank.paybill}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {settlementType === 'bank' ? (
+              <div>
+                <label htmlFor="wizard-bank" className="text-caption text-text-muted">
+                  Paying Bank
+                </label>
+                <select
+                  id="wizard-bank"
+                  value={payingBank}
+                  onChange={(event) => setPayingBank(event.target.value)}
+                  className={fieldClass(false)}
+                >
+                  <option value="">Select a bank</option>
+                  {KENYAN_BANKS.map((bank) => (
+                    <option key={bank.name} value={bank.name}>
+                      {bank.name} · Paybill {bank.paybill}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
 
             <div>
               <label htmlFor="wizard-account" className="text-caption text-text-muted">
-                {settlementType === 'bank' ? 'Bank Account No.' : 'Paybill / Till Number'}
+                {settlementType === 'bank'
+                  ? 'Bank Account Number'
+                  : settlementType === 'paybill'
+                    ? 'M-Pesa Paybill Number'
+                    : 'Buy Goods Till Number'}
               </label>
               <input
                 id="wizard-account"
@@ -956,7 +968,13 @@ export function PropertySetupWizard({ onClose }: PropertySetupWizardProps) {
                   setErrors((current) => ({ ...current, accountOrShortcode: undefined }))
                 }}
                 inputMode="numeric"
-                placeholder={settlementType === 'bank' ? 'e.g. 0112345678' : 'e.g. 522522'}
+                placeholder={
+                  settlementType === 'bank'
+                    ? 'e.g. 1234567890'
+                    : settlementType === 'paybill'
+                      ? 'e.g. 4123456'
+                      : 'e.g. 5678901'
+                }
                 aria-invalid={Boolean(errors.accountOrShortcode)}
                 aria-describedby={
                   errors.accountOrShortcode ? 'wizard-account-error' : undefined
