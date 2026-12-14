@@ -41,6 +41,9 @@ export interface MaintenanceTicket {
   repairCost?: number
   createdAt: string
   resolvedAt?: string
+  acknowledgedBy?: string
+  acknowledgedAt?: string
+  staffNote?: string
 }
 
 export interface SubmitMaintenanceTicketInput {
@@ -114,6 +117,7 @@ export interface RapidMeterReadingInput {
 export interface UpdateMaintenanceTicketInput {
   status: MaintenanceStatus
   repairCost?: number
+  staffNote?: string
 }
 
 export interface CustomRecurringCharge {

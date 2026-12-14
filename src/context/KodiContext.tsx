@@ -395,6 +395,23 @@ function isMissingTableError(message: string): boolean {
   )
 }
 
+const REPAIR_ACK_COLUMNS = ['acknowledged_by', 'acknowledged_at', 'staff_note']
+
+// Older databases may not have the acknowledgment columns yet; writes retry
+// without them instead of failing the whole update.
+function isMissingAckColumnError(message: string): boolean {
+  const normalized = message.toLowerCase()
+  const mentionsAckColumn = REPAIR_ACK_COLUMNS.some((column) =>
+    normalized.includes(column),
+  )
+  return (
+    mentionsAckColumn &&
+    (normalized.includes('does not exist') ||
+      normalized.includes('could not find') ||
+      normalized.includes('schema cache'))
+  )
+}
+
 function meterPhotoKey(unitId: string, utility: UtilityType): string {
   return `${unitId}:${utility}`
 }
@@ -813,6 +830,9 @@ interface MaintenanceTicketRow {
   repair_cost: number | null
   created_at: string | null
   resolved_at: string | null
+  acknowledged_by?: string | null
+  acknowledged_at?: string | null
+  staff_note?: string | null
 }
 
 interface CaretakerStaffRow {
@@ -1074,6 +1094,9 @@ function rowToMaintenanceTicket(row: MaintenanceTicketRow): MaintenanceTicket {
         : toNumber(row.repair_cost),
     createdAt: row.created_at ?? new Date().toISOString(),
     resolvedAt: row.resolved_at ?? undefined,
+    acknowledgedBy: row.acknowledged_by ?? undefined,
+    acknowledgedAt: row.acknowledged_at ?? undefined,
+    staffNote: row.staff_note ?? undefined,
   }
 }
 
@@ -3066,6 +3089,17 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           : input.status === 'open'
             ? undefined
             : existing.resolvedAt
+      const staffNote =
+        input.staffNote !== undefined
+          ? input.staffNote.trim() || undefined
+          : existing.staffNote
+      const acknowledging = input.status === 'in_progress'
+      const actorName =
+        caretakerSession?.fullName ?? (caretakerLocked ? 'Caretaker' : 'Landlord')
+      const acknowledgedBy = acknowledging ? actorName : existing.acknowledgedBy
+      const acknowledgedAt = acknowledging
+        ? new Date().toISOString()
+        : existing.acknowledgedAt
       const needsFreshId = !isUuid(existing.id)
       const nextId = needsFreshId ? createUuid() : existing.id
       const patched: MaintenanceTicket = {
@@ -3074,6 +3108,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         status: input.status,
         repairCost,
         resolvedAt,
+        staffNote,
+        acknowledgedBy,
+        acknowledgedAt,
       }
 
       setMaintenanceTickets((current) =>
@@ -3083,36 +3120,53 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       if (supabase && user) {
         const client = supabase
         const userId = user.id
+        const baseFields = {
+          status: patched.status,
+          repair_cost: patched.repairCost ?? null,
+          resolved_at: patched.resolvedAt ?? null,
+        }
+        const ackFields = {
+          acknowledged_by: patched.acknowledgedBy ?? null,
+          acknowledged_at: patched.acknowledgedAt ?? null,
+          staff_note: patched.staffNote ?? null,
+        }
+
+        function writeTicket(includeAck: boolean) {
+          const extra = includeAck ? ackFields : {}
+
+          if (needsFreshId) {
+            return client.from('maintenance_tickets').upsert({
+              id: nextId,
+              user_id: userId,
+              property_id: patched.buildingId,
+              unit_id: patched.unitId || null,
+              unit_code: patched.unitCode,
+              tenant_name: patched.tenantName,
+              category: patched.category,
+              description: patched.description,
+              photo_url: patched.photoUrl ?? null,
+              created_at: patched.createdAt,
+              ...baseFields,
+              ...extra,
+            })
+          }
+
+          return client
+            .from('maintenance_tickets')
+            .update({ ...baseFields, ...extra })
+            .eq('id', ticketId)
+        }
 
         void (async () => {
-          const { error } = needsFreshId
-            ? await client.from('maintenance_tickets').upsert({
-                id: nextId,
-                user_id: userId,
-                property_id: patched.buildingId,
-                unit_id: patched.unitId || null,
-                unit_code: patched.unitCode,
-                tenant_name: patched.tenantName,
-                category: patched.category,
-                description: patched.description,
-                photo_url: patched.photoUrl ?? null,
-                status: patched.status,
-                repair_cost: patched.repairCost ?? null,
-                created_at: patched.createdAt,
-                resolved_at: patched.resolvedAt ?? null,
-              })
-            : await client
-                .from('maintenance_tickets')
-                .update({
-                  status: patched.status,
-                  repair_cost: patched.repairCost ?? null,
-                  resolved_at: patched.resolvedAt ?? null,
-                })
-                .eq('id', ticketId)
+          let result = await writeTicket(true)
 
-          if (error && !isMissingTableError(error.message)) {
+          if (result.error && isMissingAckColumnError(result.error.message)) {
+            result = await writeTicket(false)
+          }
+
+          if (result.error && !isMissingTableError(result.error.message)) {
             setSyncError(
-              `Repair ticket could not be updated in the cloud: ${error.message}`,
+              `Repair ticket could not be updated in the cloud: ${result.error.message}`,
             )
           }
         })()
@@ -3124,11 +3178,15 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         unitCode: patched.unitCode,
         actionType: 'repair',
         summary: `Repair ticket for Unit ${patched.unitCode} set to ${patched.status}${
-          patched.repairCost ? ` · cost ${formatKes(patched.repairCost)}` : ''
+          acknowledging && patched.acknowledgedBy
+            ? ` · acknowledged by ${patched.acknowledgedBy}`
+            : ''
+        }${patched.repairCost ? ` · cost ${formatKes(patched.repairCost)}` : ''}${
+          patched.staffNote ? ` · note: "${patched.staffNote}"` : ''
         }.`,
       })
     },
-    [logAudit, maintenanceTickets, user],
+    [caretakerLocked, caretakerSession, logAudit, maintenanceTickets, user],
   )
 
   const updateUnitStatus = useCallback(

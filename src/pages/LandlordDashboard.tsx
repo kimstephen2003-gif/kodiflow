@@ -26,6 +26,7 @@ import {
   Copy,
   Download,
   Droplets,
+  Eye,
   Gauge,
   KeyRound,
   Layers,
@@ -33,7 +34,6 @@ import {
   MapPin,
   MessageSquare,
   Pencil,
-  Play,
   Plus,
   Printer,
   Receipt,
@@ -2077,9 +2077,66 @@ const maintenanceStatusRank: Record<MaintenanceTicket['status'], number> = {
   resolved: 2,
 }
 
+const repairDateTimeFormatter = new Intl.DateTimeFormat('en-KE', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+
+function formatRepairDateTime(value: string | null | undefined): string {
+  if (!value) {
+    return '—'
+  }
+
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '—' : repairDateTimeFormatter.format(date)
+}
+
+function repairSeenByLabel(acknowledgedBy: string): string {
+  if (acknowledgedBy === 'Landlord' || acknowledgedBy.startsWith('Caretaker')) {
+    return acknowledgedBy
+  }
+
+  return `Caretaker ${acknowledgedBy}`
+}
+
+const repairNoteChips = [
+  'Seen — inspecting today',
+  'Technician scheduled tomorrow',
+  'Parts ordered — fixing soon',
+]
+
+function repairWhatsAppMessage(ticket: MaintenanceTicket, propertyName: string): string {
+  const lines = [
+    `Hello ${ticket.tenantName},`,
+    '',
+    `Update on your repair request at ${propertyName} · Unit ${ticket.unitCode}:`,
+    `Issue: ${MAINTENANCE_CATEGORY_LABELS[ticket.category]}`,
+    `Status: ${ticket.status === 'resolved' ? 'Resolved' : 'Seen & action scheduled'}`,
+  ]
+
+  if (ticket.acknowledgedBy) {
+    lines.push(`Seen by: ${repairSeenByLabel(ticket.acknowledgedBy)}`)
+  }
+
+  if (ticket.staffNote) {
+    lines.push(`Caretaker update: ${ticket.staffNote}`)
+  }
+
+  lines.push(
+    '',
+    `Track your request and view your bill: ${window.location.origin}/?pay=${ticket.unitId}`,
+  )
+
+  return lines.join('\n')
+}
+
 function RepairsDrawer({ onClose }: { onClose: () => void }) {
   const { activeProperty, maintenanceTickets, updateMaintenanceTicket, addExpense } = useKodi()
   const [costDrafts, setCostDrafts] = useState<Record<string, string>>({})
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({})
   const [logExpense, setLogExpense] = useState<Record<string, boolean>>({})
   const [error, setError] = useState('')
   const tickets = maintenanceTickets
@@ -2100,12 +2157,66 @@ function RepairsDrawer({ onClose }: { onClose: () => void }) {
     return Number.isFinite(parsed) ? Math.max(0, parsed) : 0
   }
 
+  function noteFor(ticket: MaintenanceTicket): string {
+    return noteDrafts[ticket.id] ?? ticket.staffNote ?? ''
+  }
+
+  function tenantPhoneFor(ticket: MaintenanceTicket): string {
+    const unit = activeProperty.units.find(
+      (candidate) =>
+        candidate.id === ticket.unitId || candidate.unitNumber === ticket.unitCode,
+    )
+    return unit?.tenantPhone ?? unit?.secondaryPhones[0] ?? ''
+  }
+
+  function handleMarkSeen(ticket: MaintenanceTicket) {
+    setError('')
+
+    try {
+      updateMaintenanceTicket(ticket.id, {
+        status: 'in_progress',
+        staffNote: noteFor(ticket).trim() || undefined,
+      })
+    } catch (actionError) {
+      setError(
+        actionError instanceof Error
+          ? actionError.message
+          : 'Could not acknowledge the repair ticket.',
+      )
+    }
+  }
+
+  function handleUpdateNote(ticket: MaintenanceTicket) {
+    setError('')
+    const note = noteFor(ticket).trim()
+
+    if (!note) {
+      setError('Write a short response or ETA note before updating.')
+      return
+    }
+
+    try {
+      updateMaintenanceTicket(ticket.id, { status: ticket.status, staffNote: note })
+    } catch (actionError) {
+      setError(
+        actionError instanceof Error
+          ? actionError.message
+          : 'Could not update the repair note.',
+      )
+    }
+  }
+
   function handleResolve(ticket: MaintenanceTicket) {
     setError('')
     const cost = costFor(ticket)
 
     try {
-      updateMaintenanceTicket(ticket.id, { status: 'resolved', repairCost: cost })
+      updateMaintenanceTicket(ticket.id, {
+        status: 'resolved',
+        repairCost: cost,
+        staffNote:
+          noteDrafts[ticket.id] !== undefined ? noteDrafts[ticket.id] : undefined,
+      })
 
       if (cost > 0 && (logExpense[ticket.id] ?? true)) {
         addExpense({
@@ -2166,6 +2277,15 @@ function RepairsDrawer({ onClose }: { onClose: () => void }) {
               const status = maintenanceStatusMeta(ticket.status)
               const cost = costFor(ticket)
               const shouldLog = logExpense[ticket.id] ?? true
+              const note = noteFor(ticket)
+              const tenantPhone = tenantPhoneFor(ticket)
+              const waHref =
+                ticket.status !== 'open'
+                  ? whatsappHref(
+                      tenantPhone,
+                      repairWhatsAppMessage(ticket, activeProperty.name),
+                    )
+                  : null
 
               return (
                 <li
@@ -2201,64 +2321,163 @@ function RepairsDrawer({ onClose }: { onClose: () => void }) {
                   ) : null}
 
                   {ticket.status === 'resolved' ? (
-                    <p className="mt-sm rounded-sm border border-success/30 bg-success/10 px-sm py-xs text-caption font-normal text-success">
-                      Resolved {ticket.resolvedAt ? formatDate(ticket.resolvedAt) : ''}
-                      {ticket.repairCost && ticket.repairCost > 0
-                        ? ` · ${formatKes(ticket.repairCost)} repair cost`
-                        : ''}
-                    </p>
+                    <div className="mt-sm space-y-sm">
+                      <p className="rounded-sm border border-success/30 bg-success/10 px-sm py-xs text-caption font-normal text-success">
+                        Resolved{' '}
+                        {ticket.resolvedAt ? formatRepairDateTime(ticket.resolvedAt) : ''}
+                        {ticket.repairCost && ticket.repairCost > 0
+                          ? ` · ${formatKes(ticket.repairCost)} repair cost`
+                          : ''}
+                        {ticket.acknowledgedBy
+                          ? ` · seen by ${repairSeenByLabel(ticket.acknowledgedBy)}`
+                          : ''}
+                      </p>
+                      {ticket.staffNote ? (
+                        <p className="rounded-sm border border-border bg-surface px-sm py-xs text-caption font-normal text-text-muted">
+                          <span className="text-text">Caretaker note: </span>
+                          {ticket.staffNote}
+                        </p>
+                      ) : null}
+                      {waHref ? (
+                        <a
+                          href={waHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="focus-ring inline-flex items-center gap-xs rounded-full border border-success/40 bg-success/10 px-sm py-xs text-caption text-success hover:border-success"
+                        >
+                          <Send className="size-3" aria-hidden="true" />
+                          Notify Tenant on WhatsApp
+                        </a>
+                      ) : null}
+                    </div>
                   ) : (
-                    <div className="mt-sm flex flex-wrap items-end gap-sm border-t border-border pt-sm">
-                      <div className="w-32">
+                    <div className="mt-sm space-y-sm border-t border-border pt-sm">
+                      {ticket.acknowledgedBy ? (
+                        <p className="rounded-sm border border-border bg-surface px-sm py-xs text-caption font-normal text-text-muted">
+                          Seen by{' '}
+                          <span className="text-text">
+                            {repairSeenByLabel(ticket.acknowledgedBy)}
+                          </span>
+                          {ticket.acknowledgedAt
+                            ? ` · ${formatRepairDateTime(ticket.acknowledgedAt)}`
+                            : ''}
+                        </p>
+                      ) : null}
+
+                      <div className="flex flex-wrap items-end gap-sm">
+                        <div className="w-32">
+                          <label
+                            htmlFor={`repair-cost-${ticket.id}`}
+                            className="text-caption text-text-muted"
+                          >
+                            Repair cost (KES)
+                          </label>
+                          <input
+                            id={`repair-cost-${ticket.id}`}
+                            value={
+                              costDrafts[ticket.id] ??
+                              (ticket.repairCost !== undefined
+                                ? String(ticket.repairCost)
+                                : '')
+                            }
+                            onChange={(event) =>
+                              setCostDrafts((current) => ({
+                                ...current,
+                                [ticket.id]: sanitizeAmountInput(event.target.value),
+                              }))
+                            }
+                            inputMode="decimal"
+                            placeholder="0"
+                            className="focus-ring mt-xs w-full rounded-sm border border-border bg-surface px-sm py-xs font-mono text-amount tabular-nums text-text"
+                          />
+                        </div>
+                        <label className="inline-flex items-center gap-xs pb-xs text-caption text-text-muted">
+                          <input
+                            type="checkbox"
+                            checked={shouldLog}
+                            onChange={(event) =>
+                              setLogExpense((current) => ({
+                                ...current,
+                                [ticket.id]: event.target.checked,
+                              }))
+                            }
+                            className="size-3.5 accent-accent"
+                          />
+                          Log to Building Expenses
+                        </label>
+                      </div>
+
+                      <div className="rounded-md border border-border bg-surface p-sm">
                         <label
-                          htmlFor={`repair-cost-${ticket.id}`}
+                          htmlFor={`repair-note-${ticket.id}`}
                           className="text-caption text-text-muted"
                         >
-                          Repair cost (KES)
+                          Response / ETA note
                         </label>
-                        <input
-                          id={`repair-cost-${ticket.id}`}
-                          value={
-                            costDrafts[ticket.id] ??
-                            (ticket.repairCost !== undefined ? String(ticket.repairCost) : '')
-                          }
-                          onChange={(event) =>
-                            setCostDrafts((current) => ({
+                        <textarea
+                          id={`repair-note-${ticket.id}`}
+                          value={note}
+                          onChange={(event) => {
+                            setNoteDrafts((current) => ({
                               ...current,
-                              [ticket.id]: sanitizeAmountInput(event.target.value),
+                              [ticket.id]: event.target.value,
                             }))
-                          }
-                          inputMode="decimal"
-                          placeholder="0"
-                          className="focus-ring mt-xs w-full rounded-sm border border-border bg-surface px-sm py-xs font-mono text-amount tabular-nums text-text"
+                            setError('')
+                          }}
+                          rows={2}
+                          placeholder="e.g. Plumber inspecting today; parts may take two days."
+                          className="focus-ring mt-xs w-full resize-y rounded-sm border border-border bg-background px-sm py-xs text-label text-text placeholder:text-text-muted"
                         />
+                        <div className="mt-xs flex flex-wrap gap-xs">
+                          {repairNoteChips.map((chip) => (
+                            <button
+                              key={chip}
+                              type="button"
+                              onClick={() =>
+                                setNoteDrafts((current) => ({
+                                  ...current,
+                                  [ticket.id]: chip,
+                                }))
+                              }
+                              className="focus-ring rounded-full border border-accent/40 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent"
+                            >
+                              {chip}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                      <label className="inline-flex items-center gap-xs pb-xs text-caption text-text-muted">
-                        <input
-                          type="checkbox"
-                          checked={shouldLog}
-                          onChange={(event) =>
-                            setLogExpense((current) => ({
-                              ...current,
-                              [ticket.id]: event.target.checked,
-                            }))
-                          }
-                          className="size-3.5 accent-accent"
-                        />
-                        Log to Building Expenses
-                      </label>
-                      <div className="ml-auto flex flex-wrap gap-xs">
+
+                      <div className="flex flex-wrap items-center justify-end gap-xs">
+                        {waHref ? (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="focus-ring mr-auto inline-flex items-center gap-xs rounded-full border border-success/40 bg-success/10 px-sm py-xs text-caption text-success hover:border-success"
+                          >
+                            <Send className="size-3" aria-hidden="true" />
+                            Notify Tenant on WhatsApp
+                          </a>
+                        ) : null}
                         {ticket.status === 'open' ? (
                           <Button
                             variant="secondary"
-                            onClick={() =>
-                              updateMaintenanceTicket(ticket.id, { status: 'in_progress' })
-                            }
+                            onClick={() => handleMarkSeen(ticket)}
                           >
-                            <Play className="size-3.5" aria-hidden="true" />
-                            Start Repair
+                            <Eye className="size-3.5" aria-hidden="true" />
+                            Mark Seen
                           </Button>
-                        ) : null}
+                        ) : (
+                          <Button
+                            variant="secondary"
+                            onClick={() => handleUpdateNote(ticket)}
+                            disabled={!note.trim()}
+                            className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+                          >
+                            <MessageSquare className="size-3.5" aria-hidden="true" />
+                            Update Note
+                          </Button>
+                        )}
                         <Button onClick={() => handleResolve(ticket)}>
                           <CheckCircle2 className="size-3.5" aria-hidden="true" />
                           Mark Resolved{cost > 0 ? ` · ${formatKes(cost)}` : ''}

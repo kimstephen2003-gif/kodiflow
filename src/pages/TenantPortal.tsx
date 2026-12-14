@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -15,8 +16,10 @@ import {
   Camera,
   CheckCircle2,
   ChevronRight,
+  Clock,
   Download,
   Droplets,
+  Eye,
   HelpCircle,
   Loader2,
   Lock,
@@ -53,6 +56,8 @@ import {
   MAINTENANCE_CATEGORY_LABELS,
   formatBuildingPhysicalAddress,
   type MaintenanceCategory,
+  type MaintenanceStatus,
+  type MaintenanceTicket,
   type Property,
   type Unit,
   type UnitBilling,
@@ -214,6 +219,128 @@ function categoryIcon(category: MaintenanceCategory): LucideIcon {
 
   return HelpCircle
 }
+
+const maintenanceStatuses: MaintenanceStatus[] = ['open', 'in_progress', 'resolved']
+
+interface TenantMaintenanceRow {
+  id: string
+  property_id: string
+  unit_id: string | null
+  unit_code: string
+  tenant_name: string | null
+  category: string | null
+  description: string
+  photo_url: string | null
+  status: string | null
+  created_at: string | null
+  resolved_at: string | null
+  acknowledged_by?: string | null
+  acknowledged_at?: string | null
+  staff_note?: string | null
+}
+
+function rowToTenantTicket(row: TenantMaintenanceRow): MaintenanceTicket {
+  const category = maintenanceCategories.includes(row.category as MaintenanceCategory)
+    ? (row.category as MaintenanceCategory)
+    : 'other'
+  const status = maintenanceStatuses.includes(row.status as MaintenanceStatus)
+    ? (row.status as MaintenanceStatus)
+    : 'open'
+
+  return {
+    id: row.id,
+    buildingId: row.property_id,
+    unitId: row.unit_id ?? '',
+    unitCode: row.unit_code,
+    tenantName: row.tenant_name ?? 'Tenant',
+    category,
+    description: row.description,
+    photoUrl: row.photo_url ?? undefined,
+    status,
+    createdAt: row.created_at ?? new Date().toISOString(),
+    resolvedAt: row.resolved_at ?? undefined,
+    acknowledgedBy: row.acknowledged_by ?? undefined,
+    acknowledgedAt: row.acknowledged_at ?? undefined,
+    staffNote: row.staff_note ?? undefined,
+  }
+}
+
+async function fetchUnitTickets(unitId: string): Promise<MaintenanceTicket[] | null> {
+  if (!supabase) {
+    return null
+  }
+
+  const { data, error } = await supabase
+    .from('maintenance_tickets')
+    .select('*')
+    .eq('unit_id', unitId)
+    .order('created_at', { ascending: false })
+
+  if (error || !data) {
+    return null
+  }
+
+  return (data as TenantMaintenanceRow[]).map(rowToTenantTicket)
+}
+
+function CategoryGlyph({
+  category,
+  className,
+}: {
+  category: MaintenanceCategory
+  className?: string
+}) {
+  if (category === 'plumbing') {
+    return <Droplets className={className} aria-hidden="true" />
+  }
+
+  if (category === 'electrical') {
+    return <Zap className={className} aria-hidden="true" />
+  }
+
+  if (category === 'door_lock') {
+    return <Lock className={className} aria-hidden="true" />
+  }
+
+  return <HelpCircle className={className} aria-hidden="true" />
+}
+
+const dateTimeFormatter = new Intl.DateTimeFormat('en-KE', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+
+function formatDateTime(value: string | null | undefined): string {
+  if (!value) {
+    return '—'
+  }
+
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '—' : dateTimeFormatter.format(date)
+}
+
+function seenByLabel(acknowledgedBy: string): string {
+  if (acknowledgedBy === 'Landlord' || acknowledgedBy.startsWith('Caretaker')) {
+    return acknowledgedBy
+  }
+
+  return `Caretaker ${acknowledgedBy}`
+}
+
+const repairStatusRank: Record<MaintenanceStatus, number> = {
+  open: 0,
+  in_progress: 1,
+  resolved: 2,
+}
+
+const repairSteps: { status: MaintenanceStatus; label: string }[] = [
+  { status: 'open', label: 'Submitted' },
+  { status: 'in_progress', label: 'Seen' },
+  { status: 'resolved', label: 'Resolved' },
+]
 
 function generateMpesaReceipt(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789'
@@ -1307,14 +1434,57 @@ function MpesaPayCard({
 /* ------------------------------------------------------------------ */
 
 function MaintenanceCard({ match }: { match: TenantUnitMatch }) {
-  const { submitMaintenanceTicket } = useKodi()
+  const { submitMaintenanceTicket, maintenanceTickets } = useKodi()
   const [category, setCategory] = useState<MaintenanceCategory>('plumbing')
   const [description, setDescription] = useState('')
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null)
   const [photoName, setPhotoName] = useState('')
   const [error, setError] = useState('')
   const [submittedId, setSubmittedId] = useState<string | null>(null)
+  const [remoteTickets, setRemoteTickets] = useState<MaintenanceTicket[]>([])
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const unitId = match.unit.id
+
+  useEffect(() => {
+    let active = true
+
+    void fetchUnitTickets(unitId).then((tickets) => {
+      if (active && tickets) {
+        setRemoteTickets(tickets)
+      }
+    })
+
+    return () => {
+      active = false
+    }
+  }, [unitId])
+
+  function refreshRemoteTickets() {
+    void fetchUnitTickets(unitId).then((tickets) => {
+      if (tickets) {
+        setRemoteTickets(tickets)
+      }
+    })
+  }
+
+  const unitTickets = useMemo(() => {
+    const merged = new Map<string, MaintenanceTicket>()
+
+    for (const ticket of maintenanceTickets) {
+      if (ticket.unitId === unitId) {
+        merged.set(ticket.id, ticket)
+      }
+    }
+
+    // Supabase rows win: they carry the caretaker acknowledgment and notes.
+    for (const ticket of remoteTickets) {
+      merged.set(ticket.id, ticket)
+    }
+
+    return [...merged.values()].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    )
+  }, [maintenanceTickets, remoteTickets, unitId])
 
   function handlePhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
@@ -1367,6 +1537,11 @@ function MaintenanceCard({ match }: { match: TenantUnitMatch }) {
       if (fileInputRef.current) {
         fileInputRef.current.value = ''
       }
+
+      // Pull the live history right away and once more after the cloud insert
+      // settles, so the new ticket survives a page refresh.
+      refreshRemoteTickets()
+      window.setTimeout(refreshRemoteTickets, 1200)
     } catch (submitError) {
       setError(
         submitError instanceof Error
@@ -1491,7 +1666,202 @@ function MaintenanceCard({ match }: { match: TenantUnitMatch }) {
           Submit Repair Request
         </Button>
       </form>
+
+      <div className="border-t border-border">
+        <header className="flex flex-wrap items-start justify-between gap-sm p-lg">
+          <div>
+            <h3 className="text-label text-primary">My Repair Requests</h3>
+            <p className="mt-xs text-caption font-normal text-text-muted">
+              Live status for Unit {match.unit.unitNumber} · updates when your caretaker
+              responds.
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-xs rounded-full border border-border bg-background px-sm py-xs text-caption text-text-muted">
+            <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+            {unitTickets.length} {unitTickets.length === 1 ? 'request' : 'requests'}
+          </span>
+        </header>
+
+        {unitTickets.length === 0 ? (
+          <p className="px-lg pb-lg text-caption font-normal text-text-muted">
+            No repair requests yet for this unit. Anything you submit above appears here with
+            caretaker acknowledgments and notes.
+          </p>
+        ) : (
+          <ul className="divide-y divide-border border-t border-border">
+            {unitTickets.map((ticket) => (
+              <TenantRepairTicket key={ticket.id} ticket={ticket} />
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
+  )
+}
+
+function RepairStatusBadge({ status }: { status: MaintenanceStatus }) {
+  if (status === 'resolved') {
+    return (
+      <span className="inline-flex items-center gap-xs rounded-full border border-success/40 bg-success/10 px-sm py-xs text-caption text-success">
+        <CheckCircle2 className="size-3" aria-hidden="true" />
+        Resolved
+      </span>
+    )
+  }
+
+  if (status === 'in_progress') {
+    return (
+      <span
+        className="inline-flex items-center gap-xs rounded-full border px-sm py-xs text-caption"
+        style={{
+          borderColor: 'rgba(15, 118, 110, 0.4)',
+          backgroundColor: 'rgba(15, 118, 110, 0.08)',
+          color: '#0F766E',
+        }}
+      >
+        <Eye className="size-3" aria-hidden="true" />
+        Seen & Action Scheduled
+      </span>
+    )
+  }
+
+  return (
+    <span className="inline-flex items-center gap-xs rounded-full border border-warning/40 bg-warning/10 px-sm py-xs text-caption text-warning">
+      <Clock className="size-3" aria-hidden="true" />
+      Submitted · Awaiting Caretaker Review
+    </span>
+  )
+}
+
+function RepairStatusTracker({ status }: { status: MaintenanceStatus }) {
+  const activeIndex = repairStatusRank[status]
+
+  return (
+    <ol
+      className="mt-md grid grid-cols-3 gap-xs"
+      aria-label={`Repair progress: ${repairSteps[activeIndex].label}`}
+    >
+      {repairSteps.map((step, index) => {
+        const isDone = index < activeIndex || status === 'resolved'
+        const isCurrent = index === activeIndex && status !== 'resolved'
+        const circleClass = isDone
+          ? 'border-success bg-success text-primary-contrast'
+          : isCurrent
+            ? step.status === 'open'
+              ? 'border-warning bg-warning/15 text-warning'
+              : 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E]'
+            : 'border-border bg-surface text-text-muted'
+
+        return (
+          <li
+            key={step.status}
+            className="relative flex flex-col items-center gap-xs text-center"
+          >
+            {index > 0 ? (
+              <span
+                aria-hidden="true"
+                className={`absolute left-[-50%] right-[50%] top-3 h-px ${
+                  index <= activeIndex ? 'bg-success' : 'bg-border'
+                }`}
+              />
+            ) : null}
+            <span
+              className={`relative z-10 flex size-6 items-center justify-center rounded-full border text-caption ${circleClass}`}
+            >
+              {isDone ? (
+                <CheckCircle2 className="size-3.5" aria-hidden="true" />
+              ) : (
+                index + 1
+              )}
+            </span>
+            <span
+              className={`text-caption ${
+                isCurrent || isDone ? 'text-text' : 'text-text-muted'
+              }`}
+            >
+              {step.label}
+            </span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+function TenantRepairTicket({ ticket }: { ticket: MaintenanceTicket }) {
+  return (
+    <li className="p-lg">
+      <div className="flex flex-wrap items-start justify-between gap-sm">
+        <div className="flex min-w-0 items-start gap-sm">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent-text">
+            <CategoryGlyph category={ticket.category} className="size-4" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-label text-text">
+              {MAINTENANCE_CATEGORY_LABELS[ticket.category]}
+            </p>
+            <p className="text-caption font-normal text-text-muted">
+              Submitted {formatDateTime(ticket.createdAt)} · Ticket{' '}
+              {ticket.id.slice(-6).toUpperCase()}
+            </p>
+          </div>
+        </div>
+        <RepairStatusBadge status={ticket.status} />
+      </div>
+
+      <p className="mt-sm text-body text-text">{ticket.description}</p>
+
+      {ticket.photoUrl ? (
+        <img
+          src={ticket.photoUrl}
+          alt={`Photo attached to the ${MAINTENANCE_CATEGORY_LABELS[ticket.category]} request`}
+          className="mt-sm max-h-36 rounded-sm border border-border object-cover"
+        />
+      ) : null}
+
+      <RepairStatusTracker status={ticket.status} />
+
+      {ticket.status === 'in_progress' ? (
+        <div
+          className="mt-sm rounded-md border p-sm"
+          style={{
+            borderColor: 'rgba(15, 118, 110, 0.3)',
+            backgroundColor: 'rgba(15, 118, 110, 0.06)',
+          }}
+        >
+          <p
+            className="flex items-center gap-xs text-caption"
+            style={{ color: '#0F766E' }}
+          >
+            <Eye className="size-3.5" aria-hidden="true" />
+            Seen by{' '}
+            {ticket.acknowledgedBy ? seenByLabel(ticket.acknowledgedBy) : 'Caretaker'}
+            {ticket.acknowledgedAt ? ` · ${formatDateTime(ticket.acknowledgedAt)}` : ''}
+          </p>
+          {ticket.staffNote ? (
+            <p className="mt-xs text-caption text-text">
+              <span className="text-text-muted">Caretaker note: </span>
+              {ticket.staffNote}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {ticket.status === 'resolved' ? (
+        <div className="mt-sm rounded-md border border-success/30 bg-success/10 p-sm">
+          <p className="flex items-center gap-xs text-caption text-success">
+            <CheckCircle2 className="size-3.5" aria-hidden="true" />
+            Resolved{ticket.resolvedAt ? ` on ${formatDateTime(ticket.resolvedAt)}` : ''}
+          </p>
+          {ticket.staffNote ? (
+            <p className="mt-xs text-caption text-text">
+              <span className="text-text-muted">Caretaker note: </span>
+              {ticket.staffNote}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </li>
   )
 }
 
