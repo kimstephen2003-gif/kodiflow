@@ -288,6 +288,40 @@ export interface UpdateUnitInput {
   openingBalance?: number
 }
 
+export interface VacateSettlementInput {
+  moveOutDate: string
+  finalWaterReading: number
+  finalElectricityReading: number
+  waterCharge: number
+  electricityCharge: number
+  outstandingRent: number
+  deductions: number
+  deductionNotes: string
+  securityDepositHeld: number
+}
+
+export interface VacateSettlementResult {
+  unitId: string
+  unitNumber: string
+  tenantName: string
+  tenantPhone: string
+  moveOutDate: string
+  settledAt: string
+  clearanceReference: string
+  waterReadingPrevious: number
+  waterReadingFinal: number
+  electricityReadingPrevious: number
+  electricityReadingFinal: number
+  waterCharge: number
+  electricityCharge: number
+  outstandingRent: number
+  deductions: number
+  deductionNotes: string
+  totalCharges: number
+  depositHeld: number
+  netSettlement: number
+}
+
 export interface RecordPaymentInput {
   unitId: string
   amount: number

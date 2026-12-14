@@ -1,12 +1,28 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { motion } from 'motion/react'
-import { FileText, Home, Pencil, Plus, Trash2, Upload, X } from 'lucide-react'
+import {
+  Droplets,
+  FileText,
+  Home,
+  LogOut,
+  Pencil,
+  Plus,
+  Printer,
+  Send,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react'
 import { Button } from './Button'
 import { useKodi } from '../context/KodiContext'
 import { supabase } from '../lib/supabase'
+import { formatDate, formatKes, formatNumber } from '../lib/format'
 import {
   isValidKenyanPhone,
   isValidPersonName,
+  normalizeKenyanPhone,
   parseAmountInput,
   sanitizeAmountInput,
   sanitizeDigitsInput,
@@ -16,7 +32,7 @@ import {
   validateKraPin,
   validateNationalId,
 } from '../lib/validation'
-import type { Unit, UnitStatus } from '../types/kodi'
+import type { Unit, UnitStatus, VacateSettlementResult } from '../types/kodi'
 
 interface UnitFormModalProps {
   unitId?: string | null
@@ -111,7 +127,15 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
-  const { activeProperty, activeWorkspace, addUnit, updateUnit, user } = useKodi()
+  const {
+    activeProperty,
+    activeWorkspace,
+    addUnit,
+    updateUnit,
+    vacateUnit,
+    getUnitBilling,
+    user,
+  } = useKodi()
   const existing = unitId
     ? findUnitInPortfolio(activeWorkspace.properties, unitId) ??
       findUnitInPortfolio([activeProperty], unitId)
@@ -150,6 +174,27 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
     existing ? String(existing.electricityMeterPrevious) : '',
   )
   const [errors, setErrors] = useState<UnitErrors>({})
+  const existingBilling = existing ? getUnitBilling(existing.id) : undefined
+  const isOccupied = Boolean(existing) && (existing?.status === 'occupied' || Boolean(existing?.tenantName))
+  const [settlementOpen, setSettlementOpen] = useState(false)
+  const [settlementConfirmed, setSettlementConfirmed] =
+    useState<VacateSettlementResult | null>(null)
+  const [moveOutDate, setMoveOutDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [finalWaterReading, setFinalWaterReading] = useState(
+    existing ? String(existing.waterMeterCurrent) : '',
+  )
+  const [finalElectricityReading, setFinalElectricityReading] = useState(
+    existing ? String(existing.electricityMeterCurrent) : '',
+  )
+  const [outstandingRent, setOutstandingRent] = useState(
+    existingBilling ? String(Math.round(existingBilling.balanceDue)) : existing ? String(existing.arrears) : '',
+  )
+  const [repairDeductions, setRepairDeductions] = useState('')
+  const [deductionNotes, setDeductionNotes] = useState('')
+  const [depositHeld, setDepositHeld] = useState(
+    existing ? String(existing.securityDepositHeld) : '',
+  )
+  const [settlementError, setSettlementError] = useState('')
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -163,6 +208,81 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
   }, [onClose])
 
   const canSubmit = Boolean(unitNumber.trim() && type.trim() && rent.trim())
+
+  const waterBaseline = existing?.waterMeterPrevious ?? 0
+  const electricityBaseline = existing?.electricityMeterPrevious ?? 0
+  const parsedFinalWater = parseOptionalNumber(finalWaterReading)
+  const parsedFinalElectricity = parseOptionalNumber(finalElectricityReading)
+  const waterConsumed =
+    parsedFinalWater !== null ? Math.max(0, parsedFinalWater - waterBaseline) : 0
+  const electricityConsumed =
+    parsedFinalElectricity !== null
+      ? Math.max(0, parsedFinalElectricity - electricityBaseline)
+      : 0
+  const waterCharge = waterConsumed * activeProperty.waterRatePerCubicMeter
+  const electricityCharge =
+    activeProperty.electricityBillingMode === 'metered'
+      ? electricityConsumed * (activeProperty.electricityRatePerKwh ?? 0)
+      : activeProperty.electricityBillingMode === 'fixed'
+        ? (activeProperty.fixedElectricityFee ?? 0)
+        : 0
+  const parsedOutstanding = parseAmountInput(outstandingRent, true) ?? 0
+  const parsedDeductions = parseAmountInput(repairDeductions) ?? 0
+  const parsedDepositHeld = parseAmountInput(depositHeld) ?? 0
+  const totalCharges = waterCharge + electricityCharge + parsedOutstanding + parsedDeductions
+  const netSettlement = parsedDepositHeld - totalCharges
+
+  function handleSettle() {
+    if (!existing) {
+      return
+    }
+
+    setSettlementError('')
+
+    if (parsedFinalWater === null) {
+      setSettlementError('Enter the final water reading.')
+      return
+    }
+
+    if (parsedFinalElectricity === null) {
+      setSettlementError('Enter the final KPLC reading.')
+      return
+    }
+
+    if (parsedFinalWater < waterBaseline) {
+      setSettlementError(
+        `Final water reading cannot be below the previous reading (${formatNumber(waterBaseline)} m³).`,
+      )
+      return
+    }
+
+    if (parsedFinalElectricity < electricityBaseline) {
+      setSettlementError(
+        `Final KPLC reading cannot be below the previous reading (${formatNumber(electricityBaseline)} kWh).`,
+      )
+      return
+    }
+
+    try {
+      const result = vacateUnit(existing.id, {
+        moveOutDate,
+        finalWaterReading: parsedFinalWater,
+        finalElectricityReading: parsedFinalElectricity,
+        waterCharge,
+        electricityCharge,
+        outstandingRent: parsedOutstanding,
+        deductions: parsedDeductions,
+        deductionNotes,
+        securityDepositHeld: parsedDepositHeld,
+      })
+      setSettlementConfirmed(result)
+      setSettlementOpen(false)
+    } catch (error) {
+      setSettlementError(
+        error instanceof Error ? error.message : 'Could not settle the deposit.',
+      )
+    }
+  }
 
   function clearError(...keys: (keyof UnitErrors)[]) {
     setErrors((current) => {
@@ -391,6 +511,39 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
     }
   }
 
+  const clearanceWhatsAppHref = (() => {
+    if (!settlementConfirmed) {
+      return null
+    }
+
+    const phone = normalizeKenyanPhone(settlementConfirmed.tenantPhone)
+    const summary = settlementConfirmed
+    const settlementLine =
+      summary.netSettlement > 0
+        ? `Refund due to tenant: ${formatKes(summary.netSettlement)}`
+        : summary.netSettlement < 0
+          ? `Balance owed by tenant: ${formatKes(-summary.netSettlement)}`
+          : 'Settled in full: KES 0'
+    const message = [
+      '*TENANCY CLEARANCE & DEPOSIT SETTLEMENT*',
+      `${activeWorkspace.ownerName} · ${activeProperty.name}`,
+      `Unit ${summary.unitNumber} · ${summary.tenantName}`,
+      `Move-out: ${formatDate(summary.moveOutDate)}`,
+      `Clearance No: ${summary.clearanceReference}`,
+      '',
+      `Water: ${formatNumber(summary.waterReadingPrevious)} → ${formatNumber(summary.waterReadingFinal)} m³ = ${formatKes(summary.waterCharge)}`,
+      `KPLC: ${formatNumber(summary.electricityReadingPrevious)} → ${formatNumber(summary.electricityReadingFinal)} kWh = ${formatKes(summary.electricityCharge)}`,
+      `Outstanding rent: ${formatKes(summary.outstandingRent)}`,
+      `Repairs / cleaning: ${formatKes(summary.deductions)}${summary.deductionNotes ? ` (${summary.deductionNotes})` : ''}`,
+      `Total charges: ${formatKes(summary.totalCharges)}`,
+      `Less deposit held: -${formatKes(summary.depositHeld)}`,
+      '',
+      `*${settlementLine}*`,
+    ].join('\n')
+
+    return `https://wa.me/${phone ?? ''}?text=${encodeURIComponent(message)}`
+  })()
+
   const inputBase =
     'focus-ring mt-xs w-full rounded-sm border bg-background px-sm py-sm text-label text-text placeholder:text-text-muted'
   const inputOk = 'border-border hover:border-secondary/40'
@@ -433,16 +586,505 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
               </h2>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close unit form modal"
-            className="focus-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-background hover:text-text"
-          >
-            <X className="size-4" aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center gap-xs">
+            {isOccupied && !settlementConfirmed ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSettlementOpen((current) => !current)
+                  setSettlementError('')
+                }}
+                aria-expanded={settlementOpen}
+                aria-controls="move-out-settlement"
+                className="focus-ring inline-flex items-center gap-xs rounded-md border border-warning/50 bg-warning/10 px-sm py-xs text-caption text-warning hover:border-warning hover:bg-warning/15"
+              >
+                <LogOut className="size-3.5" aria-hidden="true" />
+                Vacate Unit &amp; Settle Deposit
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close unit form modal"
+              className="focus-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-background hover:text-text"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
+        {settlementOpen && !settlementConfirmed ? (
+          <section
+            id="move-out-settlement"
+            aria-label="Move-out settlement"
+            className="mt-md rounded-md border border-warning/40 bg-warning/5 p-md"
+          >
+            <div className="flex items-start justify-between gap-sm">
+              <div>
+                <h3 className="text-label text-text">Move-Out Settlement</h3>
+                <p className="mt-xs text-caption text-text-muted">
+                  {existing?.tenantName ?? 'Tenant'} · Unit {existing?.unitNumber} · deposit{' '}
+                  {formatKes(parsedDepositHeld)} held
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettlementOpen(false)}
+                aria-label="Close settlement panel"
+                className="focus-ring inline-flex size-8 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:text-text"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="mt-md grid gap-md sm:grid-cols-2">
+              <div>
+                <label htmlFor="settle-move-out-date" className="text-caption text-text-muted">
+                  Move-Out Date
+                </label>
+                <input
+                  id="settle-move-out-date"
+                  type="date"
+                  value={moveOutDate}
+                  onChange={(event) => setMoveOutDate(event.target.value)}
+                  className={`${inputBase} ${inputOk}`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="settle-deposit" className="text-caption text-text-muted">
+                  Less Security Deposit Held (KES)
+                </label>
+                <input
+                  id="settle-deposit"
+                  value={depositHeld}
+                  onChange={(event) => setDepositHeld(sanitizeAmountInput(event.target.value))}
+                  inputMode="decimal"
+                  className={`${inputBase} font-mono tabular-nums ${inputOk}`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="settle-water" className="text-caption text-text-muted">
+                  <Droplets className="mr-1 inline size-3.5 text-accent" aria-hidden="true" />
+                  Final Water Reading (m³)
+                </label>
+                <input
+                  id="settle-water"
+                  value={finalWaterReading}
+                  onChange={(event) => setFinalWaterReading(sanitizeAmountInput(event.target.value))}
+                  inputMode="decimal"
+                  aria-invalid={parsedFinalWater !== null && parsedFinalWater < waterBaseline}
+                  className={`${inputBase} font-mono tabular-nums ${
+                    parsedFinalWater !== null && parsedFinalWater < waterBaseline
+                      ? inputError
+                      : inputOk
+                  }`}
+                />
+                <p className="mt-xs text-caption text-text-muted">
+                  Prev {formatNumber(waterBaseline)} m³ · used {formatNumber(waterConsumed)} m³ @{' '}
+                  {formatKes(activeProperty.waterRatePerCubicMeter)}/m³ = {formatKes(waterCharge)}
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="settle-electricity" className="text-caption text-text-muted">
+                  <Zap className="mr-1 inline size-3.5 text-warning" aria-hidden="true" />
+                  Final KPLC Reading (kWh)
+                </label>
+                <input
+                  id="settle-electricity"
+                  value={finalElectricityReading}
+                  onChange={(event) =>
+                    setFinalElectricityReading(sanitizeAmountInput(event.target.value))
+                  }
+                  inputMode="decimal"
+                  aria-invalid={
+                    parsedFinalElectricity !== null && parsedFinalElectricity < electricityBaseline
+                  }
+                  className={`${inputBase} font-mono tabular-nums ${
+                    parsedFinalElectricity !== null && parsedFinalElectricity < electricityBaseline
+                      ? inputError
+                      : inputOk
+                  }`}
+                />
+                <p className="mt-xs text-caption text-text-muted">
+                  {activeProperty.electricityBillingMode === 'metered'
+                    ? `Prev ${formatNumber(electricityBaseline)} kWh · used ${formatNumber(electricityConsumed)} kWh @ ${formatKes(activeProperty.electricityRatePerKwh ?? 0)}/kWh = ${formatKes(electricityCharge)}`
+                    : activeProperty.electricityBillingMode === 'fixed'
+                      ? `Flat fee = ${formatKes(electricityCharge)}`
+                      : 'Direct KPLC tokens · no charge to settle'}
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="settle-arrears" className="text-caption text-text-muted">
+                  Outstanding Rent / Arrears (KES)
+                </label>
+                <input
+                  id="settle-arrears"
+                  value={outstandingRent}
+                  onChange={(event) =>
+                    setOutstandingRent(sanitizeAmountInput(event.target.value, true))
+                  }
+                  inputMode="decimal"
+                  className={`${inputBase} font-mono tabular-nums ${inputOk}`}
+                />
+                <p className="mt-xs text-caption text-text-muted">
+                  Adjust for a mid-month exit or pro-rated rent.
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="settle-deductions" className="text-caption text-text-muted">
+                  Repair / Cleaning Deductions (KES)
+                </label>
+                <input
+                  id="settle-deductions"
+                  value={repairDeductions}
+                  onChange={(event) => setRepairDeductions(sanitizeAmountInput(event.target.value))}
+                  inputMode="decimal"
+                  placeholder="e.g. 2500"
+                  className={`${inputBase} font-mono tabular-nums ${inputOk}`}
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label htmlFor="settle-notes" className="text-caption text-text-muted">
+                  Deduction Notes
+                </label>
+                <input
+                  id="settle-notes"
+                  value={deductionNotes}
+                  onChange={(event) => setDeductionNotes(event.target.value)}
+                  placeholder="e.g. Repainting & broken sink tap"
+                  className={`${inputBase} ${inputOk}`}
+                />
+              </div>
+            </div>
+
+            <dl className="mt-md space-y-xs rounded-md border border-border bg-surface p-sm font-mono text-caption tabular-nums">
+              <div className="flex items-center justify-between gap-sm">
+                <dt className="text-text-muted">Water charge</dt>
+                <dd className="text-text">{formatKes(waterCharge)}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-sm">
+                <dt className="text-text-muted">Electricity charge</dt>
+                <dd className="text-text">{formatKes(electricityCharge)}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-sm">
+                <dt className="text-text-muted">Outstanding rent</dt>
+                <dd className="text-text">{formatKes(parsedOutstanding)}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-sm">
+                <dt className="text-text-muted">Repairs / cleaning</dt>
+                <dd className="text-text">{formatKes(parsedDeductions)}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-sm border-t border-border pt-xs">
+                <dt className="font-sans text-text">Total charges</dt>
+                <dd className="text-text">{formatKes(totalCharges)}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-sm">
+                <dt className="text-text-muted">Less deposit held</dt>
+                <dd className="text-success">-{formatKes(parsedDepositHeld)}</dd>
+              </div>
+            </dl>
+
+            <div
+              role="status"
+              aria-live="polite"
+              className={`mt-md rounded-md border p-md text-label ${
+                netSettlement > 0
+                  ? 'border-success/50 bg-success/10 text-success'
+                  : netSettlement < 0
+                    ? 'border-danger/50 bg-danger/10 text-danger'
+                    : 'border-success/50 bg-success/10 text-success'
+              }`}
+            >
+              {netSettlement > 0
+                ? `Refund Due to Tenant: ${formatKes(netSettlement)}`
+                : netSettlement < 0
+                  ? `Final Balance Owed by Tenant: ${formatKes(-netSettlement)}`
+                  : 'Settled in Full · KES 0'}
+            </div>
+
+            {settlementError ? (
+              <p className="mt-sm text-caption text-danger">{settlementError}</p>
+            ) : null}
+
+            <div className="mt-md flex flex-col-reverse gap-sm sm:flex-row sm:justify-end">
+              <Button variant="secondary" onClick={() => setSettlementOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleSettle}
+                className="border border-warning bg-warning text-primary-contrast hover:bg-warning/90"
+              >
+                <LogOut className="size-4" aria-hidden="true" />
+                Confirm Vacate &amp; Settle
+              </Button>
+            </div>
+          </section>
+        ) : null}
+
+        {settlementConfirmed ? (
+          <div className="mt-md space-y-md">
+            <section
+              aria-label="Tenancy clearance summary"
+              className="rounded-md border border-success/40 bg-success/5 p-md"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-sm">
+                <div>
+                  <p className="text-caption uppercase tracking-wide text-success">
+                    Tenancy clearance &amp; deposit settlement
+                  </p>
+                  <h3 className="mt-xs text-section text-primary">
+                    Unit {settlementConfirmed.unitNumber} cleared
+                  </h3>
+                </div>
+                <span className="rounded-full border border-success/50 bg-surface px-sm py-xs font-mono text-caption text-success">
+                  {settlementConfirmed.clearanceReference}
+                </span>
+              </div>
+
+              <dl className="mt-md space-y-xs font-mono text-caption tabular-nums">
+                <div className="flex justify-between gap-sm">
+                  <dt className="text-text-muted">Tenant</dt>
+                  <dd className="text-right text-text">{settlementConfirmed.tenantName}</dd>
+                </div>
+                <div className="flex justify-between gap-sm">
+                  <dt className="text-text-muted">Move-out date</dt>
+                  <dd className="text-right text-text">{formatDate(settlementConfirmed.moveOutDate)}</dd>
+                </div>
+                <div className="flex justify-between gap-sm">
+                  <dt className="text-text-muted">Water</dt>
+                  <dd className="text-right text-text">
+                    {formatNumber(settlementConfirmed.waterReadingPrevious)} →{' '}
+                    {formatNumber(settlementConfirmed.waterReadingFinal)} m³ ·{' '}
+                    {formatKes(settlementConfirmed.waterCharge)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-sm">
+                  <dt className="text-text-muted">KPLC</dt>
+                  <dd className="text-right text-text">
+                    {formatNumber(settlementConfirmed.electricityReadingPrevious)} →{' '}
+                    {formatNumber(settlementConfirmed.electricityReadingFinal)} kWh ·{' '}
+                    {formatKes(settlementConfirmed.electricityCharge)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-sm">
+                  <dt className="text-text-muted">Outstanding rent</dt>
+                  <dd className="text-right text-text">
+                    {formatKes(settlementConfirmed.outstandingRent)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-sm">
+                  <dt className="text-text-muted">
+                    Deductions{settlementConfirmed.deductionNotes ? ` (${settlementConfirmed.deductionNotes})` : ''}
+                  </dt>
+                  <dd className="text-right text-text">
+                    {formatKes(settlementConfirmed.deductions)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-sm border-t border-border pt-xs">
+                  <dt className="text-text-muted">Total charges</dt>
+                  <dd className="text-right text-text">
+                    {formatKes(settlementConfirmed.totalCharges)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-sm">
+                  <dt className="text-text-muted">Deposit held</dt>
+                  <dd className="text-right text-success">
+                    -{formatKes(settlementConfirmed.depositHeld)}
+                  </dd>
+                </div>
+              </dl>
+
+              <div
+                className={`mt-md rounded-md border p-md text-label ${
+                  settlementConfirmed.netSettlement >= 0
+                    ? 'border-success/50 bg-success/10 text-success'
+                    : 'border-danger/50 bg-danger/10 text-danger'
+                }`}
+              >
+                {settlementConfirmed.netSettlement > 0
+                  ? `Refund Due to Tenant: ${formatKes(settlementConfirmed.netSettlement)}`
+                  : settlementConfirmed.netSettlement < 0
+                    ? `Final Balance Owed by Tenant: ${formatKes(-settlementConfirmed.netSettlement)}`
+                    : 'Settled in Full · KES 0'}
+              </div>
+
+              <div className="mt-md flex flex-wrap gap-sm">
+                <Button variant="secondary" onClick={() => window.print()}>
+                  <Printer className="size-4" aria-hidden="true" />
+                  Print Clearance
+                </Button>
+                <a
+                  href={clearanceWhatsAppHref ?? undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-disabled={!clearanceWhatsAppHref}
+                  className={`focus-ring inline-flex items-center justify-center gap-sm rounded-md px-md py-sm text-label font-semibold ${
+                    clearanceWhatsAppHref
+                      ? 'bg-primary text-primary-contrast shadow-card hover:bg-primary-hover'
+                      : 'pointer-events-none bg-primary text-primary-contrast opacity-[var(--opacity-disabled)]'
+                  }`}
+                >
+                  <Send className="size-4" aria-hidden="true" />
+                  Share on WhatsApp
+                </a>
+                <Button variant="ghost" onClick={onClose}>
+                  Close
+                </Button>
+              </div>
+            </section>
+
+            {createPortal(
+              <article className="owner-statement-print bg-white text-black">
+                <header className="flex items-start justify-between gap-lg border-b-2 border-black pb-md">
+                  <div>
+                    <p className="text-caption uppercase tracking-wide">
+                      KodiFlow · Tenancy clearance &amp; deposit settlement
+                    </p>
+                    <h1 className="mt-xs font-display text-2xl font-semibold">
+                      {activeWorkspace.ownerName}
+                    </h1>
+                    <p className="mt-xs text-label">
+                      {activeProperty.name}
+                      {activeProperty.location ? ` · ${activeProperty.location}` : ''}
+                    </p>
+                  </div>
+                  <dl className="shrink-0 space-y-xs text-right font-mono text-caption tabular-nums">
+                    <div>
+                      <dt className="uppercase tracking-wide">Clearance No.</dt>
+                      <dd>{settlementConfirmed.clearanceReference}</dd>
+                    </div>
+                    <div>
+                      <dt className="uppercase tracking-wide">Move-out</dt>
+                      <dd>{formatDate(settlementConfirmed.moveOutDate)}</dd>
+                    </div>
+                    <div>
+                      <dt className="uppercase tracking-wide">Issued</dt>
+                      <dd>{formatDate(settlementConfirmed.settledAt)}</dd>
+                    </div>
+                  </dl>
+                </header>
+
+                <section className="mt-md grid gap-sm text-caption sm:grid-cols-2">
+                  <dl>
+                    <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+                      <dt>Unit</dt>
+                      <dd className="font-semibold">{settlementConfirmed.unitNumber}</dd>
+                    </div>
+                    <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+                      <dt>Tenant</dt>
+                      <dd>{settlementConfirmed.tenantName}</dd>
+                    </div>
+                    <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+                      <dt>Phone</dt>
+                      <dd>{settlementConfirmed.tenantPhone || '—'}</dd>
+                    </div>
+                  </dl>
+                  <dl>
+                    <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+                      <dt>Water</dt>
+                      <dd>
+                        {formatNumber(settlementConfirmed.waterReadingPrevious)} →{' '}
+                        {formatNumber(settlementConfirmed.waterReadingFinal)} m³
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+                      <dt>KPLC</dt>
+                      <dd>
+                        {formatNumber(settlementConfirmed.electricityReadingPrevious)} →{' '}
+                        {formatNumber(settlementConfirmed.electricityReadingFinal)} kWh
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-sm border-b border-black/30 py-xs">
+                      <dt>Deposit held</dt>
+                      <dd>{formatKes(settlementConfirmed.depositHeld)}</dd>
+                    </div>
+                  </dl>
+                </section>
+
+                <table className="mt-md w-full border-collapse text-left text-[11px]">
+                  <thead>
+                    <tr className="border-b-2 border-black">
+                      <th className="py-xs pr-sm">Item</th>
+                      <th className="py-xs pr-sm text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono tabular-nums">
+                    <tr className="border-b border-black/30">
+                      <td className="py-xs pr-sm font-sans">Water charge</td>
+                      <td className="py-xs pr-sm text-right">{formatKes(settlementConfirmed.waterCharge)}</td>
+                    </tr>
+                    <tr className="border-b border-black/30">
+                      <td className="py-xs pr-sm font-sans">Electricity charge</td>
+                      <td className="py-xs pr-sm text-right">
+                        {formatKes(settlementConfirmed.electricityCharge)}
+                      </td>
+                    </tr>
+                    <tr className="border-b border-black/30">
+                      <td className="py-xs pr-sm font-sans">Outstanding rent / arrears</td>
+                      <td className="py-xs pr-sm text-right">
+                        {formatKes(settlementConfirmed.outstandingRent)}
+                      </td>
+                    </tr>
+                    <tr className="border-b border-black/30">
+                      <td className="py-xs pr-sm font-sans">
+                        Repairs / cleaning
+                        {settlementConfirmed.deductionNotes
+                          ? ` · ${settlementConfirmed.deductionNotes}`
+                          : ''}
+                      </td>
+                      <td className="py-xs pr-sm text-right">
+                        {formatKes(settlementConfirmed.deductions)}
+                      </td>
+                    </tr>
+                    <tr className="border-b border-black/30 font-semibold">
+                      <td className="py-xs pr-sm font-sans">Total charges</td>
+                      <td className="py-xs pr-sm text-right">
+                        {formatKes(settlementConfirmed.totalCharges)}
+                      </td>
+                    </tr>
+                    <tr className="border-b border-black/30">
+                      <td className="py-xs pr-sm font-sans">Less deposit held</td>
+                      <td className="py-xs pr-sm text-right">
+                        -{formatKes(settlementConfirmed.depositHeld)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <section className="mt-md flex items-end justify-between gap-md border-t-2 border-black pt-md">
+                  <p className="text-caption">
+                    The unit has been cleared and returned to the roster as vacant. Meter
+                    baselines were reset to the final readings above.
+                  </p>
+                  <div className="rounded-sm border-2 border-black px-md py-sm text-center">
+                    <p className="text-caption uppercase tracking-wide">
+                      {settlementConfirmed.netSettlement >= 0 ? 'Refund due' : 'Balance owed'}
+                    </p>
+                    <p className="font-mono text-lg font-semibold tabular-nums">
+                      {settlementConfirmed.netSettlement === 0
+                        ? 'SETTLED · KES 0'
+                        : formatKes(Math.abs(settlementConfirmed.netSettlement))}
+                    </p>
+                  </div>
+                </section>
+
+                <footer className="mt-md border-t border-black/30 pt-sm text-caption">
+                  Computer-generated clearance from KodiFlow · {activeWorkspace.ownerName} ·{' '}
+                  {formatDate(settlementConfirmed.settledAt)}
+                </footer>
+              </article>,
+              document.body,
+            )}
+          </div>
+        ) : null}
+
+        {settlementConfirmed ? null : (
         <form onSubmit={handleSubmit} noValidate className="mt-md space-y-md">
           <div className="grid gap-md sm:grid-cols-3">
             <div>
@@ -966,6 +1608,7 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
             </Button>
           </div>
         </form>
+        )}
       </motion.div>
     </div>
   )

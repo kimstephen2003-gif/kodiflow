@@ -49,6 +49,8 @@ import type {
   UpdatePropertyInput,
   UpdateUnitInput,
   UtilityType,
+  VacateSettlementInput,
+  VacateSettlementResult,
   Workspace,
   WorkspacePlan,
 } from '../types/kodi'
@@ -106,7 +108,10 @@ export interface KodiContextValue {
   addUnit: (input: AddUnitInput) => Unit
   bulkAddUnits: (input: BulkUnitInput) => BulkUnitResult
   updateUnit: (unitId: string, input: UpdateUnitInput) => void
-  vacateUnit: (unitId: string) => void
+  vacateUnit: (
+    unitId: string,
+    settlement: VacateSettlementInput,
+  ) => VacateSettlementResult
   deleteUnit: (unitId: string) => void
   clearSamplePortfolio: () => Promise<void>
   resetWorkspaceData: () => Promise<void>
@@ -2934,13 +2939,71 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   )
 
   const vacateUnit = useCallback(
-    (unitId: string) => {
+    (unitId: string, settlement: VacateSettlementInput): VacateSettlementResult => {
       const existing = findUnit(workspaces, unitId)
 
       if (!existing) {
         throw new Error('Unit not found.')
       }
 
+      const finiteOrZero = (value: number): number =>
+        Number.isFinite(value) ? Math.max(0, roundMoney(value)) : 0
+      const finalWaterReading = Number.isFinite(settlement.finalWaterReading)
+        ? settlement.finalWaterReading
+        : existing.waterMeterCurrent
+      const finalElectricityReading = Number.isFinite(settlement.finalElectricityReading)
+        ? settlement.finalElectricityReading
+        : existing.electricityMeterCurrent
+
+      if (finalWaterReading < existing.waterMeterPrevious) {
+        throw new Error(
+          `Final water reading (${finalWaterReading}) cannot be below the previous baseline (${existing.waterMeterPrevious}).`,
+        )
+      }
+
+      if (finalElectricityReading < existing.electricityMeterPrevious) {
+        throw new Error(
+          `Final KPLC reading (${finalElectricityReading}) cannot be below the previous baseline (${existing.electricityMeterPrevious}).`,
+        )
+      }
+
+      const waterCharge = finiteOrZero(settlement.waterCharge)
+      const electricityCharge = finiteOrZero(settlement.electricityCharge)
+      const outstandingRent = roundMoney(settlement.outstandingRent)
+      const deductions = finiteOrZero(settlement.deductions)
+      const depositHeld = finiteOrZero(settlement.securityDepositHeld)
+      const totalCharges = roundMoney(
+        waterCharge + electricityCharge + outstandingRent + deductions,
+      )
+      const netSettlement = roundMoney(depositHeld - totalCharges)
+      const settledAt = new Date().toISOString()
+      const clearanceReference = `CLR-${existing.unitNumber}-${Date.now()
+        .toString(36)
+        .slice(-6)
+        .toUpperCase()}`
+      const tenantName = existing.tenantName ?? 'Tenant'
+      const tenantPhone = existing.tenantPhone ?? ''
+      const result: VacateSettlementResult = {
+        unitId,
+        unitNumber: existing.unitNumber,
+        tenantName,
+        tenantPhone,
+        moveOutDate: settlement.moveOutDate,
+        settledAt,
+        clearanceReference,
+        waterReadingPrevious: existing.waterMeterPrevious,
+        waterReadingFinal: finalWaterReading,
+        electricityReadingPrevious: existing.electricityMeterPrevious,
+        electricityReadingFinal: finalElectricityReading,
+        waterCharge,
+        electricityCharge,
+        outstandingRent,
+        deductions,
+        deductionNotes: settlement.deductionNotes.trim(),
+        totalCharges,
+        depositHeld,
+        netSettlement,
+      }
       const previousWorkspaces = workspaces
       const previousArrears = openingArrears
       const previousPayments = payments
@@ -2950,8 +3013,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         tenantName: null,
         tenantPhone: null,
         moveInDate: null,
-        waterMeterPrevious: existing.waterMeterCurrent,
-        electricityMeterPrevious: existing.electricityMeterCurrent,
+        waterMeterPrevious: finalWaterReading,
+        waterMeterCurrent: finalWaterReading,
+        electricityMeterPrevious: finalElectricityReading,
+        electricityMeterCurrent: finalElectricityReading,
         meterPhotoVerified: false,
         meterReadingAt: null,
         arrears: 0,
@@ -2963,8 +3028,18 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         bankPayerName: '',
         openingBalance: 0,
       }
+      const ledgerPayment: Payment = {
+        id: createId('pay'),
+        unitId,
+        amount: netSettlement < 0 ? roundMoney(-netSettlement) : 0,
+        reference: clearanceReference,
+        method: 'Cash',
+        date: settledAt,
+        recordedBy: activeWorkspace.ownerName,
+      }
 
       setWorkspaces((current) => updateUnit(current, unitId, () => vacated))
+      setPayments((current) => [...current, ledgerPayment])
 
       if (openingArrears[unitId]) {
         setOpeningArrears((current) => {
@@ -2976,7 +3051,8 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       if (supabase && user) {
         const client = supabase
-        const unitPayments = payments.filter((payment) => payment.unitId === unitId)
+        const userId = user.id
+        const propertyId = findPropertyId(workspaces, unitId)
 
         void (async () => {
           const { error } = await client
@@ -3007,31 +3083,35 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           if (error) {
             setWorkspaces(previousWorkspaces)
             setOpeningArrears(previousArrears)
+            setPayments(previousPayments)
             setSyncError(`Unit could not be marked vacant: ${error.message}`)
             return
           }
 
-          if (unitPayments.length > 0) {
-            const { error: paymentsError } = await client
-              .from('payments')
-              .delete()
-              .eq('unit_id', unitId)
+          const { error: ledgerError } = await client.from('payments').insert({
+            id: ledgerPayment.id,
+            user_id: userId,
+            unit_id: unitId,
+            property_id: propertyId,
+            amount: ledgerPayment.amount,
+            reference: ledgerPayment.reference,
+            method: ledgerPayment.method,
+            paid_at: ledgerPayment.date,
+            recorded_by: ledgerPayment.recordedBy,
+          })
 
-            if (paymentsError) {
-              setSyncError(
-                `Unit was vacated but old payments could not be cleared: ${paymentsError.message}`,
-              )
-              return
-            }
-
-            setPayments(previousPayments.filter((payment) => payment.unitId !== unitId))
+          if (ledgerError) {
+            setPayments(previousPayments)
+            setSyncError(
+              `Unit was vacated but the clearance statement could not be saved: ${ledgerError.message}`,
+            )
           }
         })()
-      } else if (payments.some((payment) => payment.unitId === unitId)) {
-        setPayments((current) => current.filter((payment) => payment.unitId !== unitId))
       }
+
+      return result
     },
-    [openingArrears, payments, user, workspaces],
+    [activeWorkspace.ownerName, openingArrears, payments, user, workspaces],
   )
 
   const deleteUnitById = useCallback(

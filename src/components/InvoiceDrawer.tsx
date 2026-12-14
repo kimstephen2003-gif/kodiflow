@@ -125,6 +125,7 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
   }
 
   const { unit } = billing
+  const unitBalanceDue = billing.balanceDue
   const waterPhoto = getMeterPhoto(unit.id, 'water')
   const electricityPhoto = getMeterPhoto(unit.id, 'electricity')
   const unitPayments = payments
@@ -259,7 +260,27 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
     }
 
     try {
-      vacateUnit(unit.id)
+      const today = new Date().toISOString().slice(0, 10)
+      const waterConsumed = Math.max(0, unit.waterMeterCurrent - unit.waterMeterPrevious)
+      const electricityConsumed = Math.max(
+        0,
+        unit.electricityMeterCurrent - unit.electricityMeterPrevious,
+      )
+
+      vacateUnit(unit.id, {
+        moveOutDate: today,
+        finalWaterReading: unit.waterMeterCurrent,
+        finalElectricityReading: unit.electricityMeterCurrent,
+        waterCharge: waterConsumed * activeProperty.waterRatePerCubicMeter,
+        electricityCharge:
+          activeProperty.electricityBillingMode === 'metered'
+            ? electricityConsumed * (activeProperty.electricityRatePerKwh ?? 0)
+            : (activeProperty.fixedElectricityFee ?? 0),
+        outstandingRent: unitBalanceDue,
+        deductions: 0,
+        deductionNotes: '',
+        securityDepositHeld: unit.securityDepositHeld,
+      })
       setPendingAction(null)
       onClose()
     } catch (error) {
