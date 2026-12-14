@@ -107,6 +107,7 @@ export interface KodiContextValue {
   expenses: Expense[]
   maintenanceTickets: MaintenanceTicket[]
   syncMaintenanceTickets: (tickets: MaintenanceTicket[]) => void
+  syncUnitPayments: (payments: Payment[]) => void
   submitMaintenanceTicket: (input: SubmitMaintenanceTicketInput) => MaintenanceTicket
   updateMaintenanceTicket: (ticketId: string, input: UpdateMaintenanceTicketInput) => void
   tenantPortal: TenantPortalRequest | null
@@ -1605,33 +1606,17 @@ async function fetchCloudSnapshot(
 interface PublicSnapshot {
   workspaces: Workspace[]
   payments: Payment[]
+  maintenanceTickets?: MaintenanceTicket[]
 }
 
 // The zero-login tenant portal has no session, so it reads the shared portfolio
-// rows (allowed by the anon RLS policies) and matches a unit by phone number.
+// rows (allowed by the anon RLS policies). Properties are the root of the read:
+// account metadata is optional, so a missing owner_accounts row never hides a
+// real building from a tenant lookup.
 async function fetchPublicSnapshot(client: SupabaseClient): Promise<PublicSnapshot> {
-  const { data: accountData, error: accountError } = await client
-    .from('owner_accounts')
-    .select('*')
-    .order('created_at', { ascending: true })
-
-  if (accountError) {
-    throw new Error(accountError.message)
-  }
-
-  const accounts = (accountData ?? []) as OwnerAccountRow[]
-
-  if (accounts.length === 0) {
-    return { workspaces: [], payments: [] }
-  }
-
   const { data: propertyData, error: propertyError } = await client
     .from('properties')
     .select('*')
-    .in(
-      'owner_account_id',
-      accounts.map((account) => account.id),
-    )
     .order('created_at', { ascending: true })
 
   if (propertyError) {
@@ -1639,23 +1624,51 @@ async function fetchPublicSnapshot(client: SupabaseClient): Promise<PublicSnapsh
   }
 
   const propertyRows = (propertyData ?? []) as PropertyRow[]
-  const propertyIds = propertyRows.map((property) => property.id)
 
-  if (propertyIds.length === 0) {
-    return { workspaces: rowsToWorkspaces(accounts, propertyRows, []), payments: [] }
+  if (propertyRows.length === 0) {
+    return { workspaces: [], payments: [] }
   }
 
-  const [unitsResult, paymentsResult] = await Promise.all([
-    client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
-    client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
-  ])
+  const propertyIds = propertyRows.map((property) => property.id)
+
+  const [accountResult, unitsResult, paymentsResult, maintenanceResult] =
+    await Promise.all([
+      client.from('owner_accounts').select('*').order('created_at', { ascending: true }),
+      client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
+      client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
+      client
+        .from('maintenance_tickets')
+        .select('*')
+        .in('property_id', propertyIds)
+        .order('created_at', { ascending: false }),
+    ])
 
   if (unitsResult.error) {
     throw new Error(unitsResult.error.message)
   }
 
-  if (paymentsResult.error) {
-    throw new Error(paymentsResult.error.message)
+  const accounts = (accountResult.error
+    ? []
+    : ((accountResult.data ?? []) as OwnerAccountRow[]))
+  const accountIds = new Set(accounts.map((account) => account.id))
+
+  for (const property of propertyRows) {
+    if (accountIds.has(property.owner_account_id)) {
+      continue
+    }
+
+    accounts.push({
+      id: property.owner_account_id,
+      name: property.name,
+      portfolio_name: property.name,
+      owner_name: null,
+      owner_email: null,
+      phone: null,
+      location: property.location,
+      plan: null,
+      created_at: null,
+    })
+    accountIds.add(property.owner_account_id)
   }
 
   return {
@@ -1664,7 +1677,14 @@ async function fetchPublicSnapshot(client: SupabaseClient): Promise<PublicSnapsh
       propertyRows,
       (unitsResult.data ?? []) as UnitRow[],
     ),
-    payments: ((paymentsResult.data ?? []) as PaymentRow[]).map(rowToPayment),
+    payments: paymentsResult.error
+      ? []
+      : ((paymentsResult.data ?? []) as PaymentRow[]).map(rowToPayment),
+    maintenanceTickets: maintenanceResult.error
+      ? undefined
+      : ((maintenanceResult.data ?? []) as MaintenanceTicketRow[]).map(
+          rowToMaintenanceTicket,
+        ),
   }
 }
 
@@ -1759,6 +1779,44 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const clearedPortfolioRef = useRef(false)
   const clearedUserIdRef = useRef<string | null>(null)
   const rolledPeriodsRef = useRef<Set<string>>(new Set())
+
+  // Merge cloud rows into local state without writing back to Supabase: the
+  // tenant portal uses these to restore a unit's balance and repair tracking
+  // after a refresh.
+  const syncMaintenanceTickets = useCallback((tickets: MaintenanceTicket[]) => {
+    if (tickets.length === 0) {
+      return
+    }
+
+    setMaintenanceTickets((current) => {
+      const merged = new Map(current.map((ticket) => [ticket.id, ticket]))
+
+      for (const ticket of tickets) {
+        merged.set(ticket.id, ticket)
+      }
+
+      return [...merged.values()].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      )
+    })
+  }, [])
+
+  const syncUnitPayments = useCallback((unitPayments: Payment[]) => {
+    if (unitPayments.length === 0) {
+      return
+    }
+
+    setPayments((current) => {
+      const merged = new Map(current.map((payment) => [payment.id, payment]))
+
+      for (const payment of unitPayments) {
+        merged.set(payment.id, payment)
+      }
+
+      return [...merged.values()]
+    })
+  }, [])
+
   const emptyWorkspace = useMemo<Workspace>(
     () => ({
       id: '',
@@ -1908,6 +1966,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         clearedPortfolioRef.current = true
       }
 
+      // Reload the shared tenant portfolio after a sign-out instead of
+      // keeping the owner snapshot or stale demo data on screen.
+      publicLoadedRef.current = false
       resetToDemoData()
     }
   }, [user, resetToDemoData])
@@ -2010,10 +2071,16 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           return
         }
 
+        setSyncError(null)
         setWorkspaces(snapshot.workspaces)
         setPayments((current) =>
           mergeTenantPayments(snapshot.payments, current, snapshot.workspaces),
         )
+
+        if (snapshot.maintenanceTickets) {
+          syncMaintenanceTickets(snapshot.maintenanceTickets)
+        }
+
         setActiveWorkspaceId(snapshot.workspaces[0].id)
         setActivePropertyId(snapshot.workspaces[0].properties[0]?.id ?? '')
       })
@@ -2030,7 +2097,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           publicSyncRef.current = null
         }
       })
-  }, [tenantMode, user])
+  }, [syncMaintenanceTickets, tenantMode, user])
 
   useEffect(() => {
     const thisPeriod = currentBillingPeriod()
@@ -3107,24 +3174,6 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     },
     [expenses, user],
   )
-
-  const syncMaintenanceTickets = useCallback((tickets: MaintenanceTicket[]) => {
-    if (tickets.length === 0) {
-      return
-    }
-
-    setMaintenanceTickets((current) => {
-      const merged = new Map(current.map((ticket) => [ticket.id, ticket]))
-
-      for (const ticket of tickets) {
-        merged.set(ticket.id, ticket)
-      }
-
-      return [...merged.values()].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      )
-    })
-  }, [])
 
   const submitMaintenanceTicket = useCallback(
     (input: SubmitMaintenanceTicketInput): MaintenanceTicket => {
@@ -4797,6 +4846,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     expenses,
     maintenanceTickets,
     syncMaintenanceTickets,
+    syncUnitPayments,
     submitMaintenanceTicket,
     updateMaintenanceTicket,
     tenantPortal,

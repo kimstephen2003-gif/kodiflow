@@ -58,6 +58,8 @@ import {
   type MaintenanceCategory,
   type MaintenanceStatus,
   type MaintenanceTicket,
+  type Payment,
+  type PaymentMethod,
   type Property,
   type Unit,
   type UnitBilling,
@@ -289,6 +291,50 @@ async function fetchUnitTickets(unitId: string): Promise<MaintenanceTicket[] | n
   return (data as TenantMaintenanceRow[]).map(rowToTenantTicket)
 }
 
+interface TenantPaymentRow {
+  id: string
+  unit_id: string
+  amount: number | null
+  reference: string
+  method: string | null
+  paid_at: string | null
+  recorded_by: string | null
+}
+
+const paymentMethods: PaymentMethod[] = ['M-Pesa', 'Bank Transfer', 'Cash']
+
+function rowToTenantPayment(row: TenantPaymentRow): Payment {
+  return {
+    id: row.id,
+    unitId: row.unit_id,
+    amount: Number.isFinite(Number(row.amount)) ? Number(row.amount) : 0,
+    reference: row.reference,
+    method: paymentMethods.includes(row.method as PaymentMethod)
+      ? (row.method as PaymentMethod)
+      : 'M-Pesa',
+    date: row.paid_at ?? new Date().toISOString(),
+    recordedBy: row.recorded_by ?? '',
+  }
+}
+
+async function fetchUnitPayments(unitId: string): Promise<Payment[] | null> {
+  if (!supabase) {
+    return null
+  }
+
+  const { data, error } = await supabase
+    .from('payments')
+    .select('*')
+    .eq('unit_id', unitId)
+    .order('paid_at', { ascending: false })
+
+  if (error || !data) {
+    return null
+  }
+
+  return (data as TenantPaymentRow[]).map(rowToTenantPayment)
+}
+
 function CategoryGlyph({
   category,
   className,
@@ -385,6 +431,7 @@ export function TenantPortal() {
     getUnitBillingFor,
     openTenantPortal,
     syncMaintenanceTickets,
+    syncUnitPayments,
     syncError,
   } = useKodi()
   const [phoneInput, setPhoneInput] = useState(tenantPortal?.phone ?? '')
@@ -415,9 +462,9 @@ export function TenantPortal() {
     window.scrollTo({ top: 0, behavior: 'auto' })
   }, [])
 
-  // Load the unit's tickets straight from Supabase whenever the unit resolves
-  // (phone lookup, ?pay= link, or F5), then mirror them into KodiContext so
-  // the latest Submitted / Seen / Resolved status always survives a refresh.
+  // Load the unit's payments and tickets straight from Supabase whenever the
+  // unit resolves (phone lookup, ?pay= link, or F5), then mirror them into
+  // KodiContext so the balance and repair tracking status survive a refresh.
   useEffect(() => {
     if (!resolvedUnitId) {
       setRemoteTickets([])
@@ -426,19 +473,28 @@ export function TenantPortal() {
 
     let active = true
 
-    void fetchUnitTickets(resolvedUnitId).then((tickets) => {
-      if (!active || !tickets) {
+    void Promise.all([
+      fetchUnitTickets(resolvedUnitId),
+      fetchUnitPayments(resolvedUnitId),
+    ]).then(([tickets, unitPayments]) => {
+      if (!active) {
         return
       }
 
-      setRemoteTickets(tickets)
-      syncMaintenanceTickets(tickets)
+      if (tickets) {
+        setRemoteTickets(tickets)
+        syncMaintenanceTickets(tickets)
+      }
+
+      if (unitPayments) {
+        syncUnitPayments(unitPayments)
+      }
     })
 
     return () => {
       active = false
     }
-  }, [resolvedUnitId, ticketRefreshKey, syncMaintenanceTickets])
+  }, [resolvedUnitId, ticketRefreshKey, syncMaintenanceTickets, syncUnitPayments])
 
   function selectMatch(match: TenantUnitMatch) {
     setSelectedUnitId(match.unit.id)
