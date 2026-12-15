@@ -26,6 +26,16 @@
   --color-danger-soft: #F9E8E8;
   --color-info: #4A6E8A;
 
+  /* Desktop workspace shell — Indigo Royal sidebar */
+  --color-royal: #1E3A8A;
+  --color-royal-deep: #172B63;
+  --color-royal-soft: #2A4AA0;
+  --color-royal-line: #3454A8;
+  --color-royal-contrast: #F3F6FF;
+  --color-royal-muted: #BFCBEA;
+  --color-electric: #2563EB;
+  --color-electric-deep: #1E40AF;
+
   /* 3D architectural model materials */
   --color-model-stone: #E4DFD5;
   --color-model-pavement: #D6CFC2;
@@ -114,6 +124,14 @@
   --color-danger: var(--color-danger);
   --color-danger-soft: var(--color-danger-soft);
   --color-info: var(--color-info);
+  --color-royal: var(--color-royal);
+  --color-royal-deep: var(--color-royal-deep);
+  --color-royal-soft: var(--color-royal-soft);
+  --color-royal-line: var(--color-royal-line);
+  --color-royal-contrast: var(--color-royal-contrast);
+  --color-royal-muted: var(--color-royal-muted);
+  --color-electric: var(--color-electric);
+  --color-electric-deep: var(--color-electric-deep);
 }
 
 @layer base {

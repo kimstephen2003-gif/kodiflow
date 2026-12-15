@@ -32,6 +32,7 @@ import {
   Layers,
   LayoutGrid,
   Lock,
+  LogOut,
   MapPin,
   MessageSquare,
   Pencil,
@@ -40,7 +41,9 @@ import {
   Printer,
   Receipt,
   ScrollText,
+  Search,
   Send,
+  Settings,
   ShieldAlert,
   TrendingUp,
   UserRound,
@@ -3206,6 +3209,995 @@ function RepairsDrawer({ onClose }: { onClose: () => void }) {
   )
 }
 
+type DesktopUnitFilter = 'all' | 'paid' | 'arrears' | 'unpaid'
+
+const desktopUnitFilters: { value: DesktopUnitFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'paid', label: 'Paid' },
+  { value: 'arrears', label: 'Arrears' },
+  { value: 'unpaid', label: 'Unpaid' },
+]
+
+function buildWeeklyCollection(
+  property: Property,
+  payments: Payment[],
+): { label: string; amount: number }[] {
+  const unitIds = new Set(property.units.map((unit) => unit.id))
+  const [year, month] = (property.currentBillingPeriod || '').split('-').map(Number)
+  const anchor = year && month ? new Date(year, month - 1, 1) : new Date()
+  const targetYear = anchor.getFullYear()
+  const targetMonth = anchor.getMonth()
+  const daysInMonth = new Date(targetYear, targetMonth + 1, 0).getDate()
+  const weekCount = Math.max(2, Math.ceil(daysInMonth / 7))
+  const buckets = Array.from({ length: weekCount }, (_, index) => ({
+    label: `W${index + 1}`,
+    amount: 0,
+  }))
+
+  for (const payment of payments) {
+    if (!unitIds.has(payment.unitId)) {
+      continue
+    }
+
+    const date = new Date(payment.date)
+
+    if (
+      Number.isNaN(date.getTime()) ||
+      date.getFullYear() !== targetYear ||
+      date.getMonth() !== targetMonth
+    ) {
+      continue
+    }
+
+    const index = Math.min(weekCount - 1, Math.floor((date.getDate() - 1) / 7))
+    buckets[index].amount += payment.amount
+  }
+
+  return buckets
+}
+
+function WeeklyCollectionChart({ data }: { data: { label: string; amount: number }[] }) {
+  if (data.length === 0) {
+    return null
+  }
+
+  const width = 320
+  const height = 96
+  const padding = 10
+  const max = Math.max(1, ...data.map((point) => point.amount))
+  const step = data.length > 1 ? (width - padding * 2) / (data.length - 1) : 0
+  const points = data.map((point, index) => ({
+    ...point,
+    x: padding + index * step,
+    y: height - padding - (point.amount / max) * (height - padding * 2),
+  }))
+  const line = points
+    .map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x},${point.y}`)
+    .join(' ')
+  const area = `${line} L${points[points.length - 1].x},${height - padding} L${
+    points[0].x
+  },${height - padding} Z`
+
+  return (
+    <div className="mt-sm">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="h-24 w-full"
+        role="img"
+        aria-label="Weekly collection trend for the active billing period"
+      >
+        <defs>
+          <linearGradient id="weekly-collection-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--color-success)" stopOpacity="0.35" />
+            <stop offset="100%" stopColor="var(--color-success)" stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+        <path d={area} fill="url(#weekly-collection-fill)" />
+        <path
+          d={line}
+          fill="none"
+          stroke="var(--color-success)"
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {points.map((point) => (
+          <circle
+            key={point.label}
+            cx={point.x}
+            cy={point.y}
+            r={2.5}
+            fill="var(--color-success)"
+          />
+        ))}
+      </svg>
+      <div className="mt-xs flex text-caption text-text-muted">
+        {points.map((point) => (
+          <span key={point.label} className="min-w-0 flex-1 text-center">
+            {point.label}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+interface DesktopSidebarProps {
+  section: DashboardSection
+  filter: UnitFilter
+  unitsFocused: boolean
+  onOverview: () => void
+  onUnits: () => void
+  onTenants: () => void
+  onSelectSection: (section: DashboardSection) => void
+}
+
+function DesktopSidebar({
+  section,
+  filter,
+  unitsFocused,
+  onOverview,
+  onUnits,
+  onTenants,
+  onSelectSection,
+}: DesktopSidebarProps) {
+  const {
+    activeWorkspace,
+    activeProperty,
+    ownerDisplayName,
+    workspaces,
+    selectWorkspace,
+    selectProperty,
+    user,
+    isSyncing,
+    signOut,
+    openAuthModal,
+  } = useKodi()
+  const [portfolioOpen, setPortfolioOpen] = useState(false)
+  const locationLabel = propertyLocationLine(activeProperty, activeWorkspace.location)
+
+  const navGroups: {
+    label: string
+    items: {
+      key: string
+      label: string
+      icon: LucideIcon
+      active: boolean
+      onClick: () => void
+    }[]
+  }[] = [
+    {
+      label: 'Overview',
+      items: [
+        {
+          key: 'overview',
+          label: 'Overview',
+          icon: LayoutGrid,
+          active: section === 'overview' && !unitsFocused && filter !== 'occupied',
+          onClick: onOverview,
+        },
+      ],
+    },
+    {
+      label: 'Portfolio',
+      items: [
+        {
+          key: 'properties',
+          label: 'Properties',
+          icon: Building2,
+          active: portfolioOpen,
+          onClick: () => setPortfolioOpen((open) => !open),
+        },
+        {
+          key: 'units',
+          label: 'Units',
+          icon: Layers,
+          active: section === 'overview' && unitsFocused,
+          onClick: onUnits,
+        },
+        {
+          key: 'tenants',
+          label: 'Tenants',
+          icon: Users,
+          active: section === 'overview' && filter === 'occupied',
+          onClick: onTenants,
+        },
+      ],
+    },
+    {
+      label: 'Finance',
+      items: [
+        {
+          key: 'billing',
+          label: 'Billing',
+          icon: Receipt,
+          active: section === 'billing',
+          onClick: () => onSelectSection('billing'),
+        },
+        {
+          key: 'arrears',
+          label: 'Arrears',
+          icon: AlertTriangle,
+          active: section === 'arrears',
+          onClick: () => onSelectSection('arrears'),
+        },
+      ],
+    },
+    {
+      label: 'Operations',
+      items: [
+        {
+          key: 'utilities',
+          label: 'Water & KPLC',
+          icon: PlugZap,
+          active: section === 'utilities',
+          onClick: () => onSelectSection('utilities'),
+        },
+        {
+          key: 'kra',
+          label: 'KRA Tax',
+          icon: Landmark,
+          active: section === 'kra',
+          onClick: () => onSelectSection('kra'),
+        },
+      ],
+    },
+  ]
+
+  return (
+    <aside className="hidden bg-royal text-royal-contrast lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col">
+      <div className="flex items-center gap-sm px-lg pb-md pt-lg">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-white/15 font-display text-section font-bold text-white">
+          K
+        </span>
+        <span className="font-display text-section font-bold tracking-tight">
+          Kodi<span className="text-royal-muted">Flow</span>
+        </span>
+      </div>
+
+      <div className="px-md">
+        <button
+          type="button"
+          onClick={() => setPortfolioOpen((open) => !open)}
+          aria-expanded={portfolioOpen}
+          aria-controls="desktop-portfolio-panel"
+          className="focus-ring w-full rounded-md border border-white/15 bg-white/5 p-sm text-left hover:bg-white/10"
+        >
+          <span className="flex items-start justify-between gap-xs">
+            <span className="min-w-0">
+              <span className="block truncate text-label font-semibold text-white">
+                {activeWorkspace.name}
+              </span>
+              <span className="mt-xs block truncate text-caption text-royal-muted">
+                {activeProperty.name} • {locationLabel}
+              </span>
+            </span>
+            <span className="flex shrink-0 flex-col items-end gap-xs">
+              <span className="inline-flex items-center gap-xs rounded-full bg-white/10 px-xs py-[2px] text-[10px] font-semibold uppercase tracking-wide text-white">
+                <span
+                  className={`size-1.5 rounded-full ${
+                    user ? 'bg-emerald-300' : 'bg-royal-muted'
+                  }`}
+                  aria-hidden="true"
+                />
+                {user ? (isSyncing ? 'Sync' : 'Live') : 'Demo'}
+              </span>
+              <ChevronDown
+                className={`size-3.5 text-royal-muted transition-transform ${
+                  portfolioOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </span>
+          </span>
+        </button>
+
+        {portfolioOpen ? (
+          <div
+            id="desktop-portfolio-panel"
+            className="mt-sm max-h-72 overflow-y-auto rounded-md border border-white/15 bg-royal-deep p-xs"
+          >
+            <p className="px-sm py-xs text-[10px] uppercase tracking-[0.14em] text-royal-muted">
+              Workspaces
+            </p>
+            {workspaces.map((workspace) => {
+              const isActive = workspace.id === activeWorkspace.id
+
+              return (
+                <button
+                  key={workspace.id}
+                  type="button"
+                  onClick={() => selectWorkspace(workspace.id)}
+                  className={`focus-ring flex w-full items-center gap-sm rounded-sm px-sm py-sm text-left text-label hover:bg-white/10 ${
+                    isActive ? 'bg-white/10 text-white' : 'text-royal-muted'
+                  }`}
+                >
+                  <span className="flex size-6 shrink-0 items-center justify-center rounded-sm bg-white/15 text-[10px] font-semibold text-white">
+                    {getInitials(workspace.name)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
+                  {isActive ? <Check className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+                </button>
+              )
+            })}
+            <p className="mt-xs border-t border-white/10 px-sm py-xs pt-sm text-[10px] uppercase tracking-[0.14em] text-royal-muted">
+              Buildings
+            </p>
+            {activeWorkspace.properties.length > 0 ? (
+              activeWorkspace.properties.map((property) => {
+                const isActive = property.id === activeProperty.id
+
+                return (
+                  <button
+                    key={property.id}
+                    type="button"
+                    onClick={() => {
+                      selectProperty(property.id)
+                      setPortfolioOpen(false)
+                    }}
+                    className={`focus-ring flex w-full items-center gap-sm rounded-sm px-sm py-sm text-left text-label hover:bg-white/10 ${
+                      isActive ? 'bg-white/10 text-white' : 'text-royal-muted'
+                    }`}
+                  >
+                    <Building2 className="size-4 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">{property.name}</span>
+                    <span className="shrink-0 text-[10px] text-royal-muted">
+                      {property.units.length}
+                    </span>
+                    {isActive ? <Check className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+                  </button>
+                )
+              })
+            ) : (
+              <p className="px-sm py-sm text-caption text-royal-muted">No buildings yet.</p>
+            )}
+          </div>
+        ) : null}
+      </div>
+
+      <nav
+        aria-label="Workspace sections"
+        className="no-scrollbar mt-md flex-1 overflow-y-auto px-md pb-md"
+      >
+        {navGroups.map((group) => (
+          <div key={group.label} className="mb-md">
+            <p className="px-sm pb-xs text-[10px] font-semibold uppercase tracking-[0.16em] text-royal-muted">
+              {group.label}
+            </p>
+            <ul className="space-y-xs">
+              {group.items.map((item) => {
+                const Icon = item.icon
+
+                return (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      onClick={item.onClick}
+                      aria-current={item.active ? 'page' : undefined}
+                      className={`focus-ring flex min-h-10 w-full items-center gap-sm rounded-md px-sm text-left text-label transition-colors ${
+                        item.active
+                          ? 'bg-white/15 font-semibold text-white'
+                          : 'text-royal-muted hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="size-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{item.label}</span>
+                      {item.active ? (
+                        <span
+                          className="ml-auto h-4 w-0.5 rounded-full bg-white"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ))}
+      </nav>
+
+      <div className="border-t border-white/10 p-md">
+        <div className="flex items-center gap-sm rounded-md px-xs py-xs">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-caption font-semibold text-white">
+            {getInitials(ownerDisplayName)}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-label text-white">{ownerDisplayName}</p>
+            <p className="truncate text-caption text-royal-muted">Owner account</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectSection('settings')}
+            aria-label="Workspace settings"
+            className="focus-ring rounded-sm p-xs text-royal-muted hover:bg-white/10 hover:text-white"
+          >
+            <Settings className="size-4" aria-hidden="true" />
+          </button>
+          {user ? (
+            <button
+              type="button"
+              onClick={() => {
+                void signOut()
+              }}
+              aria-label="Sign out"
+              className="focus-ring rounded-sm p-xs text-royal-muted hover:bg-white/10 hover:text-white"
+            >
+              <LogOut className="size-4" aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openAuthModal('signin')}
+              aria-label="Owner sign in"
+              className="focus-ring rounded-sm p-xs text-royal-muted hover:bg-white/10 hover:text-white"
+            >
+              <UserRound className="size-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+    </aside>
+  )
+}
+
+function CollectionRecoveryCard({ className = '' }: { className?: string }) {
+  const { activeProperty, activePropertyMetrics, payments } = useKodi()
+  const metrics = activePropertyMetrics
+  const percent =
+    metrics.grossExpected > 0
+      ? Math.round((metrics.totalCollected / metrics.grossExpected) * 100)
+      : 0
+  const collectedShare = Math.min(100, Math.max(0, percent))
+  const uncollectedShare = 100 - collectedShare
+  const uncollected = Math.max(0, metrics.grossExpected - metrics.totalCollected)
+  const weekly = useMemo(
+    () => buildWeeklyCollection(activeProperty, payments),
+    [activeProperty, payments],
+  )
+  const weeklyTotal = weekly.reduce((sum, point) => sum + point.amount, 0)
+  const radius = 52
+  const circumference = 2 * Math.PI * radius
+  const dash = (collectedShare / 100) * circumference
+  const tone: BadgeTone =
+    collectedShare >= 80 ? 'success' : collectedShare >= 50 ? 'warning' : 'danger'
+
+  return (
+    <article
+      className={`pulse-box flex flex-col rounded-lg border border-border bg-surface p-lg shadow-card ${className}`}
+    >
+      <div className="flex items-start justify-between gap-sm">
+        <div>
+          <h2 className="text-section text-primary">Collection Recovery</h2>
+          <p className="mt-xs text-label text-text-muted">
+            Collected against gross expected for the active period.
+          </p>
+        </div>
+        <StatusBadge tone={tone}>{collectedShare}% recovered</StatusBadge>
+      </div>
+
+      <div className="mt-md flex flex-col gap-lg sm:flex-row sm:items-center">
+        <div className="relative mx-auto flex size-36 shrink-0 items-center justify-center sm:mx-0">
+          <svg
+            viewBox="0 0 120 120"
+            className="size-36 -rotate-90"
+            role="img"
+            aria-label={`${collectedShare}% of gross expected collected`}
+          >
+            <circle
+              cx="60"
+              cy="60"
+              r={radius}
+              fill="none"
+              stroke="var(--color-surface-subtle)"
+              strokeWidth="12"
+            />
+            <circle
+              cx="60"
+              cy="60"
+              r={radius}
+              fill="none"
+              stroke="var(--color-success)"
+              strokeWidth="12"
+              strokeLinecap="round"
+              strokeDasharray={`${dash} ${circumference - dash}`}
+            />
+          </svg>
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            <span className="font-mono text-2xl font-bold tabular-nums text-text">
+              {collectedShare}%
+            </span>
+            <span className="text-caption text-text-muted">recovered</span>
+          </div>
+        </div>
+
+        <dl className="min-w-0 flex-1 space-y-sm">
+          <div className="rounded-md border border-border bg-background p-sm">
+            <dt className="flex items-center gap-xs text-caption text-text-muted">
+              <span className="size-2 rounded-full bg-success" aria-hidden="true" />
+              Paid / Collected
+            </dt>
+            <dd className="mt-xs font-mono text-amount tabular-nums text-text">
+              {collectedShare}% • {formatKes(metrics.totalCollected)}
+            </dd>
+          </div>
+          <div className="rounded-md border border-border bg-background p-sm">
+            <dt className="flex items-center gap-xs text-caption text-text-muted">
+              <span className="size-2 rounded-full bg-danger" aria-hidden="true" />
+              Uncollected
+            </dt>
+            <dd className="mt-xs font-mono text-amount tabular-nums text-text">
+              {uncollectedShare}% • {formatKes(uncollected)}
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      <div className="mt-lg border-t border-border pt-md">
+        <div className="flex flex-wrap items-center justify-between gap-sm">
+          <p className="text-label text-text">Weekly collection trend</p>
+          <span className="text-caption text-text-muted">
+            {billingPeriodLabel(activeProperty)}
+          </span>
+        </div>
+        {weeklyTotal > 0 ? (
+          <>
+            <WeeklyCollectionChart data={weekly} />
+            <p className="mt-xs text-caption text-text-muted">
+              Total collected this period ·{' '}
+              <span className="font-mono tabular-nums">{formatKes(weeklyTotal)}</span>
+            </p>
+          </>
+        ) : (
+          <p className="mt-sm rounded-md border border-dashed border-border bg-background p-sm text-caption text-text-muted">
+            No collections recorded in this period yet. Payments appear here as they are
+            reconciled.
+          </p>
+        )}
+      </div>
+    </article>
+  )
+}
+
+function ArrearsPriorityCard({
+  className = '',
+  onRemind,
+}: {
+  className?: string
+  onRemind: () => void
+}) {
+  const { activeUnitBillings } = useKodi()
+  const overdue = activeUnitBillings
+    .filter((billing) => billing.unit.status === 'occupied' && billing.balanceDue > 0)
+    .sort((a, b) => b.balanceDue - a.balanceDue)
+  const top = overdue.slice(0, 5)
+  const total = overdue.reduce((sum, billing) => sum + billing.balanceDue, 0)
+
+  return (
+    <article
+      className={`pulse-box flex flex-col rounded-lg border border-border bg-surface p-lg shadow-card ${className}`}
+    >
+      <div className="flex items-start justify-between gap-sm">
+        <div>
+          <h2 className="text-section text-primary">Arrears Priority</h2>
+          <p className="mt-xs text-label text-text-muted">
+            {formatKes(total)} outstanding across {overdue.length}{' '}
+            {overdue.length === 1 ? 'unit' : 'units'}.
+          </p>
+        </div>
+        <StatusBadge tone={overdue.length > 0 ? 'danger' : 'success'}>
+          {overdue.length} overdue
+        </StatusBadge>
+      </div>
+
+      <ul className="mt-md flex-1 divide-y divide-border overflow-hidden rounded-md border border-border">
+        {top.length > 0 ? (
+          top.map((billing) => {
+            const status = unitStatusMeta(billing)
+
+            return (
+              <li
+                key={billing.unit.id}
+                className="flex items-center justify-between gap-sm px-sm py-sm"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-label text-text">
+                    Unit {billing.unit.unitNumber}
+                  </p>
+                  <p className="truncate text-caption text-text-muted">
+                    {billing.unit.tenantName ?? 'No tenant'}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-xs">
+                  <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                  <span className="font-mono text-amount tabular-nums text-danger">
+                    {formatKes(billing.balanceDue)}
+                  </span>
+                </div>
+              </li>
+            )
+          })
+        ) : (
+          <li className="px-sm py-md text-center text-caption text-text-muted">
+            Every unit is settled.
+          </li>
+        )}
+      </ul>
+
+      <button
+        type="button"
+        onClick={onRemind}
+        className="focus-ring mt-md inline-flex min-h-11 w-full items-center justify-center gap-xs rounded-md bg-electric px-md py-sm text-label font-semibold text-white shadow-card transition-colors hover:bg-electric-deep"
+      >
+        <Plus className="size-4" aria-hidden="true" />
+        Send Arrears Reminders (SMS/WhatsApp)
+      </button>
+    </article>
+  )
+}
+
+function UtilitySubMetersCard({ className = '' }: { className?: string }) {
+  const { activeProperty, activeUnitBillings } = useKodi()
+  const directToken = activeProperty.electricityBillingMode === 'direct_token'
+  let waterCubicMeters = 0
+  let waterBilled = 0
+  let electricityKwh = 0
+  let electricityBilled = 0
+  const anomalies: string[] = []
+
+  for (const billing of activeUnitBillings) {
+    const unit = billing.unit
+    waterBilled += lineAmount(billing, 'water')
+    electricityBilled += lineAmount(billing, 'electricity')
+    waterCubicMeters += Math.max(0, unit.waterMeterCurrent - unit.waterMeterPrevious)
+    electricityKwh += Math.max(
+      0,
+      unit.electricityMeterCurrent - unit.electricityMeterPrevious,
+    )
+
+    if (unit.waterMeterCurrent < unit.waterMeterPrevious) {
+      anomalies.push(`Unit ${unit.unitNumber}: water meter reading decreased`)
+    }
+
+    if (unit.electricityMeterCurrent < unit.electricityMeterPrevious) {
+      anomalies.push(`Unit ${unit.unitNumber}: KPLC meter reading decreased`)
+    }
+  }
+
+  return (
+    <article
+      className={`pulse-box flex flex-col rounded-lg border border-border bg-surface p-lg shadow-card ${className}`}
+    >
+      <div className="flex items-start justify-between gap-sm">
+        <div>
+          <h2 className="text-section text-primary">Utility Sub-Meters</h2>
+          <p className="mt-xs text-label text-text-muted">
+            Aggregated readings across {activeUnitBillings.length} units.
+          </p>
+        </div>
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-warning/10 text-warning">
+          <Zap className="size-4" aria-hidden="true" />
+        </span>
+      </div>
+
+      <div className="mt-md grid gap-sm sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+        <div className="rounded-md border border-border bg-background p-md">
+          <div className="flex items-center justify-between gap-xs">
+            <span className="inline-flex items-center gap-xs text-caption text-text-muted">
+              <Droplets className="size-3.5 text-accent" aria-hidden="true" />
+              Water
+            </span>
+            <span className="font-mono text-caption tabular-nums text-text">
+              {waterCubicMeters.toFixed(1)} m³
+            </span>
+          </div>
+          <p className="mt-sm font-mono text-kpi tabular-nums text-text">
+            {formatKes(waterBilled)}
+          </p>
+          <p className="mt-xs text-caption text-text-muted">Sub-metered consumption billed</p>
+        </div>
+
+        <div className="rounded-md border border-border bg-background p-md">
+          <div className="flex items-center justify-between gap-xs">
+            <span className="inline-flex items-center gap-xs text-caption text-text-muted">
+              <PlugZap className="size-3.5 text-warning" aria-hidden="true" />
+              KPLC
+            </span>
+            <span className="font-mono text-caption tabular-nums text-text">
+              {electricityKwh.toFixed(0)} kWh
+            </span>
+          </div>
+          <p className="mt-sm font-mono text-kpi tabular-nums text-text">
+            {formatKes(electricityBilled)}
+          </p>
+          <p className="mt-xs text-caption text-text-muted">
+            {directToken
+              ? 'Direct KPLC tokens · tenants pay KPLC'
+              : 'Sub-metered electricity billed'}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-md rounded-md border border-border bg-background p-sm">
+        <p className="text-caption uppercase tracking-wide text-text-muted">Meter status</p>
+        {anomalies.length > 0 ? (
+          <ul className="mt-xs space-y-xs text-caption text-danger">
+            {anomalies.slice(0, 4).map((anomaly) => (
+              <li key={anomaly} className="flex items-start gap-xs">
+                <AlertTriangle className="mt-[1px] size-3 shrink-0" aria-hidden="true" />
+                {anomaly}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-xs flex items-center gap-xs text-caption text-success">
+            <CheckCircle2 className="size-3.5" aria-hidden="true" />
+            All meter readings are consistent.
+          </p>
+        )}
+      </div>
+    </article>
+  )
+}
+
+function TableIconButton({
+  label,
+  onClick,
+  children,
+}: {
+  label: string
+  onClick: () => void
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      className="focus-ring inline-flex size-8 items-center justify-center rounded-sm border border-border bg-surface text-text-muted hover:border-accent/60 hover:bg-surface-subtle hover:text-text"
+    >
+      {children}
+    </button>
+  )
+}
+
+interface CompactUnitStatusCardProps {
+  className?: string
+  units: UnitBilling[]
+  counts: Record<DesktopUnitFilter, number>
+  filter: DesktopUnitFilter
+  onFilterChange: (filter: DesktopUnitFilter) => void
+  onOpenUnit: (billing: UnitBilling) => void
+  onFollowUp: (billing: UnitBilling) => void
+  onSendReminder: (billing: UnitBilling) => void
+  onViewReceipt: (billing: UnitBilling) => void
+  onAddUnit: () => void
+  onBulkAdd: () => void
+  onOpenLedger: () => void
+  onExportPdf: () => void
+}
+
+function CompactUnitStatusCard({
+  className = '',
+  units,
+  counts,
+  filter,
+  onFilterChange,
+  onOpenUnit,
+  onFollowUp,
+  onSendReminder,
+  onViewReceipt,
+  onAddUnit,
+  onBulkAdd,
+  onOpenLedger,
+  onExportPdf,
+}: CompactUnitStatusCardProps) {
+  const { activeProperty } = useKodi()
+  const directToken = activeProperty.electricityBillingMode === 'direct_token'
+
+  return (
+    <article
+      className={`pulse-box rounded-lg border border-border bg-surface shadow-card ${className}`}
+    >
+      <div className="flex flex-col gap-sm border-b border-border p-lg">
+        <div className="flex flex-wrap items-start justify-between gap-sm">
+          <div>
+            <h2 className="text-section text-primary">Unit Status</h2>
+            <p className="mt-xs text-label text-text-muted">
+              Rent, utilities and balances for {activeProperty.name}.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-xs">
+            <button
+              type="button"
+              onClick={onAddUnit}
+              className="focus-ring inline-flex min-h-9 items-center gap-xs rounded-sm border border-border bg-surface px-sm py-xs text-caption text-text hover:border-accent/60 hover:bg-surface-subtle"
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              Add Unit
+            </button>
+            <button
+              type="button"
+              onClick={onBulkAdd}
+              className="focus-ring inline-flex min-h-9 items-center gap-xs rounded-sm border border-border bg-surface px-sm py-xs text-caption text-text hover:border-accent/60 hover:bg-surface-subtle"
+            >
+              <Layers className="size-3.5" aria-hidden="true" />
+              Bulk
+            </button>
+            <button
+              type="button"
+              onClick={onOpenLedger}
+              className="focus-ring inline-flex min-h-9 items-center gap-xs rounded-sm border border-border bg-surface px-sm py-xs text-caption text-text hover:border-accent/60 hover:bg-surface-subtle"
+            >
+              <ScrollText className="size-3.5" aria-hidden="true" />
+              Ledger
+            </button>
+            <button
+              type="button"
+              onClick={onExportPdf}
+              className="focus-ring inline-flex min-h-9 items-center gap-xs rounded-sm bg-electric px-sm py-xs text-caption font-semibold text-white hover:bg-electric-deep"
+            >
+              <Download className="size-3.5" aria-hidden="true" />
+              Export PDF
+            </button>
+          </div>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center gap-xs"
+          role="group"
+          aria-label="Filter units"
+        >
+          {desktopUnitFilters.map((option) => {
+            const isActive = filter === option.value
+
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => onFilterChange(option.value)}
+                className={`focus-ring min-h-8 rounded-full border px-sm py-xs text-caption ${
+                  isActive
+                    ? 'border-electric bg-electric text-white'
+                    : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
+                }`}
+              >
+                {option.label} · {counts[option.value]}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[44rem] border-collapse text-left">
+          <thead>
+            <tr className="bg-surface-subtle">
+              {[
+                'Unit',
+                'Tenant Name',
+                'Status',
+                'Rent Due',
+                'Water / KPLC',
+                'Total Owed',
+                'Action',
+              ].map((heading) => (
+                <th
+                  key={heading}
+                  className="px-md py-sm text-caption uppercase tracking-wide text-text-muted"
+                >
+                  {heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {units.length > 0 ? (
+              units.map((billing) => {
+                const status = unitStatusMeta(billing)
+                const electricityLine = billing.lineItems.find(
+                  (item) => item.type === 'electricity',
+                )
+                const kwh = Math.max(
+                  0,
+                  billing.unit.electricityMeterCurrent -
+                    billing.unit.electricityMeterPrevious,
+                )
+
+                return (
+                  <tr
+                    key={billing.unit.id}
+                    className="border-t border-border hover:bg-surface-subtle"
+                  >
+                    <td className="px-md py-sm">
+                      <button
+                        type="button"
+                        onClick={() => onOpenUnit(billing)}
+                        className="focus-ring rounded-sm text-left"
+                      >
+                        <span className="block text-label text-text">
+                          {billing.unit.unitNumber}
+                        </span>
+                        <span className="block text-caption text-text-muted">
+                          {billing.unit.type} · {floorDisplayLabel(billing.unit.floor)}
+                        </span>
+                      </button>
+                    </td>
+                    <td className="px-md py-sm">
+                      <span className="block max-w-[10rem] truncate text-label text-text">
+                        {billing.unit.tenantName ?? 'Vacant'}
+                      </span>
+                      <span className="block text-caption text-text-muted">
+                        {billing.unit.tenantPhone ?? 'No phone'}
+                      </span>
+                    </td>
+                    <td className="px-md py-sm">
+                      <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                    </td>
+                    <td className="px-md py-sm font-mono text-amount tabular-nums text-text">
+                      {formatKes(lineAmount(billing, 'rent'))}
+                    </td>
+                    <td className="px-md py-sm">
+                      <span className="block font-mono text-amount tabular-nums text-text">
+                        W {formatKes(lineAmount(billing, 'water'))}
+                      </span>
+                      <span className="block text-caption text-text-muted">
+                        {directToken
+                          ? 'KPLC prepaid'
+                          : `K ${formatKes(electricityLine?.amount ?? 0)} · ${kwh} kWh`}
+                      </span>
+                    </td>
+                    <td
+                      className={`px-md py-sm font-mono text-amount tabular-nums ${
+                        billing.balanceDue > 0 ? 'text-danger' : 'text-success'
+                      }`}
+                    >
+                      {formatKes(billing.balanceDue)}
+                    </td>
+                    <td className="px-md py-sm">
+                      <div className="flex items-center gap-xs">
+                        <TableIconButton
+                          label={`View receipt for unit ${billing.unit.unitNumber}`}
+                          onClick={() => onViewReceipt(billing)}
+                        >
+                          <Receipt className="size-3.5" aria-hidden="true" />
+                        </TableIconButton>
+                        <TableIconButton
+                          label={`Send reminder to unit ${billing.unit.unitNumber}`}
+                          onClick={() => onSendReminder(billing)}
+                        >
+                          <Send className="size-3.5" aria-hidden="true" />
+                        </TableIconButton>
+                        <TableIconButton
+                          label={`Follow up on unit ${billing.unit.unitNumber}`}
+                          onClick={() => onFollowUp(billing)}
+                        >
+                          <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                        </TableIconButton>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })
+            ) : (
+              <tr className="border-t border-border">
+                <td
+                  colSpan={7}
+                  className="px-md py-xl text-center text-label text-text-muted"
+                >
+                  No units match this filter.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </article>
+  )
+}
+
 export function LandlordDashboard() {
   const {
     activeWorkspace,
@@ -3232,12 +4224,16 @@ export function LandlordDashboard() {
     setDashboardSection,
     dashboardUnitsFocus,
     dashboardUnitsFocusToken,
+    focusDashboardUnits,
+    openReceipt,
     openTenantPortal,
     setActivePage,
     setActiveRole,
   } = useKodi()
   const section = dashboardSection
   const [filter, setFilter] = useState<UnitFilter>('all')
+  const [desktopFilter, setDesktopFilter] = useState<DesktopUnitFilter>('all')
+  const [searchQuery, setSearchQuery] = useState('')
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false)
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null)
   const [ledgerOpen, setLedgerOpen] = useState(false)
@@ -3266,6 +4262,7 @@ export function LandlordDashboard() {
   const actionsMenuRef = useRef<HTMLDivElement>(null)
   const workspaceMenuRef = useRef<HTMLDivElement>(null)
   const unitsSectionRef = useRef<HTMLElement>(null)
+  const desktopUnitsRef = useRef<HTMLDivElement>(null)
 
   const closeStatementPrint = useCallback(() => setStatementPrintOpen(false), [])
 
@@ -3402,6 +4399,139 @@ export function LandlordDashboard() {
     setUnitModal({ open: true, unitId: billing.unit.id })
   }
 
+  const hasCarriedArrears = (billing: UnitBilling) =>
+    billing.lineItems.some((item) => item.type === 'arrears')
+  const desktopUnitCounts: Record<DesktopUnitFilter, number> = {
+    all: activeUnitBillings.length,
+    paid: activeUnitBillings.filter((billing) => billing.balanceDue <= 0).length,
+    arrears: activeUnitBillings.filter(
+      (billing) => billing.balanceDue > 0 && hasCarriedArrears(billing),
+    ).length,
+    unpaid: activeUnitBillings.filter(
+      (billing) => billing.balanceDue > 0 && !hasCarriedArrears(billing),
+    ).length,
+  }
+  const desktopUnits = activeUnitBillings.filter((billing) => {
+    const matchesFilter =
+      desktopFilter === 'paid'
+        ? billing.balanceDue <= 0
+        : desktopFilter === 'arrears'
+          ? billing.balanceDue > 0 && hasCarriedArrears(billing)
+          : desktopFilter === 'unpaid'
+            ? billing.balanceDue > 0 && !hasCarriedArrears(billing)
+            : true
+
+    if (!matchesFilter) {
+      return false
+    }
+
+    const needle = searchQuery.trim().toLowerCase()
+
+    if (!needle) {
+      return true
+    }
+
+    return (
+      billing.unit.unitNumber.toLowerCase().includes(needle) ||
+      (billing.unit.tenantName ?? '').toLowerCase().includes(needle) ||
+      billing.status.toLowerCase().includes(needle)
+    )
+  })
+
+  function handleOpenOverview() {
+    setFilter('all')
+    setDashboardSection('overview')
+  }
+
+  function handleOpenUnits() {
+    setDashboardSection('overview')
+    focusDashboardUnits()
+    desktopUnitsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  function handleOpenTenants() {
+    setFilter('occupied')
+    setDashboardSection('overview')
+    focusDashboardUnits()
+    desktopUnitsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  function handleFollowUp(billing: UnitBilling) {
+    setSelectedUnitId(billing.unit.id)
+  }
+
+  function handleViewReceipt(billing: UnitBilling) {
+    if (billing.lastPayment) {
+      openReceipt(billing.lastPayment.id)
+      return
+    }
+
+    handleFollowUp(billing)
+  }
+
+  async function handleExportUnitsPdf() {
+    const { jsPDF } = await import('jspdf')
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
+    const rows = desktopUnits
+
+    doc.setFontSize(16)
+    doc.text('KodiFlow Unit Status Report', 14, 16)
+    doc.setFontSize(9)
+    doc.text(
+      `${activeProperty.name} · ${propertyLocationLine(activeProperty, activeWorkspace.location)}`,
+      14,
+      22,
+    )
+    doc.text(
+      `Generated ${new Date().toLocaleString('en-KE')} · ${rows.length} units · ${formatKes(
+        metrics.grossExpected,
+      )} gross expected`,
+      14,
+      27,
+    )
+
+    const headers = ['Unit', 'Tenant', 'Status', 'Rent Due', 'Water', 'KPLC', 'Total Owed']
+    const columnX = [14, 42, 96, 122, 152, 182, 218]
+    let y = 38
+
+    doc.setFontSize(8)
+    headers.forEach((header, index) => doc.text(header, columnX[index], y))
+    y += 2
+    doc.line(14, y, 283, y)
+    y += 6
+
+    rows.forEach((billing) => {
+      if (y > 196) {
+        doc.addPage()
+        y = 20
+      }
+
+      const values = [
+        billing.unit.unitNumber,
+        billing.unit.tenantName ?? 'Vacant',
+        billing.status,
+        formatKes(lineAmount(billing, 'rent')),
+        formatKes(lineAmount(billing, 'water')),
+        formatKes(lineAmount(billing, 'electricity')),
+        formatKes(billing.balanceDue),
+      ]
+
+      values.forEach((value, index) => {
+        doc.text(String(value).slice(0, 30), columnX[index], y)
+      })
+      y += 6
+    })
+
+    const outstanding = rows.reduce((sum, billing) => sum + billing.balanceDue, 0)
+    doc.setFontSize(9)
+    doc.text(`Outstanding across exported units: ${formatKes(outstanding)}`, 14, y + 4)
+    doc.save(
+      `kodiflow-unit-status-${reportFileSlug(activeProperty.name)}-${new Date()
+        .toISOString()
+        .slice(0, 10)}.pdf`,
+    )
+  }
+
   function handleExportOwnerCsv() {
     setActionsOpen(false)
     const generatedAt = new Date()
@@ -3472,10 +4602,53 @@ export function LandlordDashboard() {
         : 'primary'
 
   return (
-    <div className="mx-auto max-w-page px-md py-xl lg:px-lg">
-      <header className="border-b border-border pb-lg">
-        <div className="flex flex-col gap-md sm:flex-row sm:items-start sm:justify-between">
-          <div ref={workspaceMenuRef} className="relative min-w-0">
+    <div className="lg:pl-64">
+      {createPortal(
+        <DesktopSidebar
+          section={section}
+          filter={filter}
+          unitsFocused={dashboardUnitsFocus}
+          onOverview={handleOpenOverview}
+          onUnits={handleOpenUnits}
+          onTenants={handleOpenTenants}
+          onSelectSection={setDashboardSection}
+        />,
+        document.body,
+      )}
+      <div className="mx-auto max-w-page px-md py-xl lg:px-lg lg:py-2xl">
+      <header className="border-b border-border pb-lg lg:flex lg:flex-wrap lg:items-center lg:justify-between lg:gap-md">
+        <div className="flex flex-col gap-md sm:flex-row sm:items-start sm:justify-between lg:min-w-[16rem] lg:flex-1">
+          <div className="hidden min-w-0 flex-1 items-center gap-md lg:flex">
+            <div className="min-w-0">
+              <h1 className="flex min-w-0 items-center gap-xs text-section text-text">
+                <span className="truncate">{activeProperty.name}</span>
+                <span aria-hidden="true" className="text-text-muted">
+                  •
+                </span>
+                <span className="truncate text-text-muted">
+                  {propertyLocationLine(activeProperty, activeWorkspace.location)}
+                </span>
+              </h1>
+              <p className="mt-xs text-caption text-text-muted">
+                Owner workspace · {activeWorkspace.name}
+              </p>
+            </div>
+            <span
+              className={`inline-flex shrink-0 items-center gap-xs rounded-full border px-sm py-xs text-caption ${
+                user
+                  ? 'border-success/30 bg-success-soft text-success'
+                  : 'border-border bg-surface text-text-muted'
+              }`}
+            >
+              <span
+                className={`size-2 rounded-full ${user ? 'bg-success' : 'bg-text-muted'}`}
+                aria-hidden="true"
+              />
+              {user ? (isSyncing ? 'Syncing…' : 'Live Workspace') : 'Demo Mode'}
+            </span>
+          </div>
+
+          <div ref={workspaceMenuRef} className="relative min-w-0 lg:hidden">
             <button
               type="button"
               aria-haspopup="menu"
@@ -3595,7 +4768,7 @@ export function LandlordDashboard() {
           </div>
 
           <span
-            className={`inline-flex shrink-0 items-center gap-xs self-start rounded-full border px-sm py-xs text-caption ${
+            className={`inline-flex shrink-0 items-center gap-xs self-start rounded-full border px-sm py-xs text-caption lg:hidden ${
               user
                 ? 'border-success/30 bg-success-soft text-success'
                 : 'border-border bg-surface text-text-muted'
@@ -3610,10 +4783,24 @@ export function LandlordDashboard() {
           </span>
         </div>
 
-        <div className="mt-md flex flex-wrap items-center gap-sm">
+        <div className="mt-md flex flex-wrap items-center gap-sm lg:ml-auto lg:mt-0 lg:flex-nowrap">
+            <div className="relative hidden min-w-0 flex-1 lg:block lg:max-w-[14rem] xl:max-w-xs">
+              <Search
+                className="pointer-events-none absolute left-sm top-1/2 size-4 -translate-y-1/2 text-text-muted"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder="Search units or tenants…"
+                aria-label="Search workspace"
+                className="focus-ring h-11 w-full rounded-md border border-border bg-surface pl-8 pr-sm text-label text-text placeholder:text-text-muted"
+              />
+            </div>
             <Button
               onClick={() => setSmsReconcilerOpen(true)}
-              className="min-h-11"
+              className="min-h-11 lg:shrink-0"
             >
               <Plus className="size-4" aria-hidden="true" />
               Record Payment / SMS
@@ -3803,10 +4990,34 @@ export function LandlordDashboard() {
                 ) : null}
               </AnimatePresence>
             </div>
+
+            <div className="hidden items-center gap-sm lg:flex">
+              <button
+                type="button"
+                onClick={() => setDashboardSection('arrears')}
+                aria-label="Open arrears alerts"
+                className="focus-ring relative inline-flex size-11 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-accent/60 hover:bg-surface-subtle hover:text-text"
+              >
+                <Bell className="size-4" aria-hidden="true" />
+                {counts.arrears > 0 ? (
+                  <span
+                    className="absolute right-2 top-2 size-2 rounded-full bg-danger"
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </button>
+              <span
+                title={ownerDisplayName}
+                aria-label={`Signed in as ${ownerDisplayName}`}
+                className="inline-flex size-11 items-center justify-center rounded-full bg-electric-deep text-label font-semibold uppercase text-white"
+              >
+                {getInitials(ownerDisplayName)}
+              </span>
+            </div>
           </div>
 
         {activeWorkspace.properties.length > 0 ? (
-        <nav aria-label="Dashboard sections" className="mt-lg border-b border-border">
+        <nav aria-label="Dashboard sections" className="mt-lg border-b border-border lg:hidden">
           <div role="tablist" aria-label="Dashboard sections" className="grid grid-cols-5">
             {dashboardSections.map((option) => {
               const Icon = option.icon
@@ -3845,7 +5056,7 @@ export function LandlordDashboard() {
         {syncError ? (
           <p
             role="alert"
-            className="mt-sm rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption text-danger"
+            className="mt-sm rounded-sm border border-danger/30 bg-danger/10 px-sm py-xs text-caption text-danger lg:basis-full"
           >
             {syncError}
           </p>
@@ -3883,7 +5094,7 @@ export function LandlordDashboard() {
         <>
       <section
         aria-label="Key performance indicators"
-        className="mt-lg grid grid-cols-2 gap-sm sm:gap-md xl:grid-cols-4 max-sm:[&>*:last-child]:col-span-2"
+        className="mt-lg grid grid-cols-2 gap-sm sm:gap-md xl:grid-cols-4 max-sm:[&>*:last-child]:col-span-2 lg:hidden"
       >
         <KpiCard
           label="Gross Expected (Rent + Utilities)"
@@ -3949,14 +5160,85 @@ export function LandlordDashboard() {
       </section>
 
       <section
+        aria-label="Desktop key performance indicators"
+        className="mt-lg hidden gap-md lg:grid lg:grid-cols-4"
+      >
+        <KpiCard
+          label="Gross Expected"
+          value={metrics.grossExpected}
+          hint={`${metrics.occupiedUnits} occupied units · rent + utilities`}
+          icon={Wallet}
+          tone="primary"
+        />
+        <KpiCard
+          label="Collected This Month"
+          value={metrics.totalCollected}
+          hint={`${collectedPercent}% of gross expected recovered`}
+          icon={CircleDollarSign}
+          tone="success"
+          badge={
+            <StatusBadge tone={collectedPercent >= 80 ? 'success' : 'warning'}>
+              {collectedPercent}% recovered
+            </StatusBadge>
+          }
+          progress={collectedPercent}
+        />
+        <KpiCard
+          label="Prior Arrears"
+          value={priorArrears}
+          hint="Carried forward from earlier periods"
+          icon={Clock}
+          tone="warning"
+          valueClassName={priorArrears > 0 ? 'text-warning' : 'text-text'}
+        />
+        <KpiCard
+          label="Current Month Unpaid"
+          value={currentMonthUnpaid}
+          hint="This period's rent and utilities outstanding"
+          icon={CircleDollarSign}
+          tone="danger"
+          valueClassName={currentMonthUnpaid > 0 ? 'text-danger' : 'text-success'}
+        />
+      </section>
+
+      <section
         aria-label="Live ledger charts"
-        className="mt-lg grid gap-md lg:grid-cols-12"
+        className="mt-lg grid gap-md lg:hidden lg:grid-cols-12"
       >
         <ChartCard
           trends={liveTrends}
           className="lg:col-span-12"
           onLogExpense={() => setExpenseModalOpen(true)}
         />
+      </section>
+
+      <section
+        aria-label="Desktop workspace overview"
+        className="mt-lg hidden gap-md lg:grid lg:grid-cols-12"
+      >
+        <CollectionRecoveryCard className="lg:col-span-7" />
+        <ArrearsPriorityCard
+          className="lg:col-span-5"
+          onRemind={() => setRemindersOpen(true)}
+        />
+        <div ref={desktopUnitsRef} className="scroll-mt-24 lg:col-span-8">
+          <CompactUnitStatusCard
+            className="h-full"
+            units={desktopUnits}
+            counts={desktopUnitCounts}
+            filter={desktopFilter}
+            onFilterChange={setDesktopFilter}
+            onOpenUnit={openUnit}
+            onFollowUp={handleFollowUp}
+            onSendReminder={() => setRemindersOpen(true)}
+            onViewReceipt={handleViewReceipt}
+            onAddUnit={() => setUnitModal({ open: true, unitId: null })}
+            onBulkAdd={() => setBulkUnitsOpen(true)}
+            onOpenLedger={() => setLedgerOpen(true)}
+            onExportPdf={() => void handleExportUnitsPdf()}
+          />
+        </div>
+        <UtilitySubMetersCard className="lg:col-span-4" />
       </section>
         </>
       ) : null}
@@ -4232,7 +5514,9 @@ export function LandlordDashboard() {
       <motion.section
         ref={unitsSectionRef}
         id="units-billing"
-        className="pulse-box mt-lg scroll-mt-24 rounded-lg border border-border bg-surface shadow-card"
+        className={`pulse-box mt-lg scroll-mt-24 rounded-lg border border-border bg-surface shadow-card ${
+          section === 'overview' ? 'lg:hidden' : ''
+        }`}
       >
         {section === 'overview' ? (
           <div>
@@ -4747,6 +6031,7 @@ export function LandlordDashboard() {
       {statementPrintOpen ? (
         <OwnerStatementPrintDocument onDone={closeStatementPrint} />
       ) : null}
+      </div>
     </div>
   )
 }

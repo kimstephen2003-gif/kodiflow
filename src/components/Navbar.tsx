@@ -49,7 +49,7 @@ function workspaceUnitCount(workspace: Workspace): number {
   return workspace.properties.reduce((sum, property) => sum + property.units.length, 0)
 }
 
-export function Navbar() {
+export function Navbar({ hideOnDesktop = false }: { hideOnDesktop?: boolean }) {
   const {
     activePage,
     setActivePage,
@@ -209,7 +209,9 @@ export function Navbar() {
         initial={false}
       animate={{ height: condensed ? 'var(--nav-height-condensed)' : 'var(--nav-height)' }}
       transition={{ duration: 0.24, ease: 'easeOut' }}
-      className="navbar-glass sticky top-0 z-40 overflow-visible border-b border-border text-text"
+      className={`navbar-glass sticky top-0 z-40 overflow-visible border-b border-border text-text ${
+        hideOnDesktop ? 'lg:hidden' : ''
+      }`}
     >
       <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 lg:px-6">
         <div className="flex shrink-0 items-center">

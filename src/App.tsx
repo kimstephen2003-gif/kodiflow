@@ -31,6 +31,9 @@ function App() {
   const activeViewKey = effectivePage === 'showcase' ? 'showcase' : `workspace-${effectiveRole}`
   const mobileNavVisible =
     !caretakerLocked && !(effectivePage === 'workspace' && effectiveRole === 'caretaker')
+  // The landlord workspace swaps the top bar for the Indigo Royal sidebar on
+  // desktop, so the global chrome steps aside at lg and above only.
+  const desktopWorkspaceShell = effectivePage === 'workspace' && effectiveRole === 'landlord'
   const receiptPayment = receiptPaymentId
     ? (payments.find((payment) => payment.id === receiptPaymentId) ?? null)
     : null
@@ -101,7 +104,7 @@ function App() {
               : ''
           }`}
         >
-          <Navbar />
+          <Navbar hideOnDesktop={desktopWorkspaceShell} />
 
           <main className="flex-1">
             <AnimatePresence mode="wait" initial={false}>
@@ -123,7 +126,9 @@ function App() {
             </AnimatePresence>
           </main>
 
-          <Footer />
+          <div className={desktopWorkspaceShell ? 'lg:hidden' : undefined}>
+            <Footer />
+          </div>
           <BackToTopButton />
           <CustomCursor />
           <AuthModal />
