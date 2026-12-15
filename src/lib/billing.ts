@@ -70,14 +70,43 @@ function resolveStatus(
   return totalPaid > 0 ? 'Partial' : 'Unpaid'
 }
 
+// A payment can reach local state twice: once optimistically when the tenant
+// submits the STK push, then again when the unit's payments are re-read from
+// Supabase. Count each payment id (and M-Pesa receipt code) only once.
+function dedupePayments(payments: Payment[]): Payment[] {
+  const seenIds = new Set<string>()
+  const seenReferences = new Set<string>()
+  const unique: Payment[] = []
+
+  for (const payment of payments) {
+    const reference = payment.reference.trim().toLowerCase()
+
+    if (seenIds.has(payment.id) || (reference !== '' && seenReferences.has(reference))) {
+      continue
+    }
+
+    seenIds.add(payment.id)
+
+    if (reference !== '') {
+      seenReferences.add(reference)
+    }
+
+    unique.push(payment)
+  }
+
+  return unique
+}
+
 export function buildUnitBilling(
   unit: Unit,
   property: Property,
   payments: Payment[],
   openingArrears: Record<string, number>,
 ): UnitBilling {
-  const unitPayments = payments.filter(
-    (payment) => payment.unitId === unit.id && isPaymentInCycle(property, payment),
+  const unitPayments = dedupePayments(
+    payments.filter(
+      (payment) => payment.unitId === unit.id && isPaymentInCycle(property, payment),
+    ),
   )
   const totalPaid = unitPayments.reduce((sum, payment) => sum + payment.amount, 0)
   const lastPayment =

@@ -111,7 +111,9 @@ function findUnitsByPhone(
   workspaces: Workspace[],
   phone: string | null,
 ): TenantUnitMatch[] {
-  if (!phone) {
+  const normalizedPhone = normalizeKenyanPhone(phone)
+
+  if (!normalizedPhone) {
     return []
   }
 
@@ -124,9 +126,11 @@ function findUnitsByPhone(
           continue
         }
 
+        // Units may store the tenant number with spaces, dashes, a leading
+        // "+254", "254…" or "07…": compare the normalized form every time.
         const registered = [unit.tenantPhone ?? '', ...unit.secondaryPhones]
 
-        if (registered.some((entry) => normalizeKenyanPhone(entry) === phone)) {
+        if (registered.some((entry) => normalizeKenyanPhone(entry) === normalizedPhone)) {
           matches.push({ unit, property, workspace })
         }
       }
@@ -430,7 +434,17 @@ export function TenantPortal() {
       ? selectedUnitId
       : requestedUnitMatch ?? (matches.length === 1 ? matches[0].unit.id : null)
   const selectedMatch = findUnitMatch(workspaces, effectiveUnitId)
+  const resolvedUnitId = selectedMatch?.unit.id ?? null
   const billing = selectedMatch ? getUnitBillingFor(selectedMatch.unit.id) : undefined
+
+  // A displayed unit always wins over a stale lookup warning: the banner is
+  // only for the case where no unit could be resolved at all (live or demo).
+  // It also clears an error that arrives after the unit has already rendered.
+  useEffect(() => {
+    if (resolvedUnitId && portalDataError) {
+      setPortalDataError('')
+    }
+  }, [resolvedUnitId, portalDataError])
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' })
@@ -1457,6 +1471,7 @@ function BlindPayCard() {
   const [pin, setPin] = useState('')
   const [receipt, setReceipt] = useState<BlindPayReceipt | null>(null)
   const [pending, setPending] = useState<BlindPayPending | null>(null)
+  const submittingRef = useRef(false)
   const activeBuildingId = buildings.some((candidate) => candidate.id === buildingId)
     ? buildingId
     : buildings[0]?.id ?? ''
@@ -1587,6 +1602,10 @@ function BlindPayCard() {
   }
 
   async function confirmSandboxPin() {
+    if (submittingRef.current) {
+      return
+    }
+
     if (!pending) {
       setStage('error')
       setMessage('Send the STK prompt again.')
@@ -1598,6 +1617,7 @@ function BlindPayCard() {
       return
     }
 
+    submittingRef.current = true
     setStage('processing')
     setMessage('Confirming with Safaricom Daraja…')
     await sleep(1200)
@@ -1630,6 +1650,8 @@ function BlindPayCard() {
       setMessage(
         payError instanceof Error ? payError.message : 'The payment could not be posted.',
       )
+    } finally {
+      submittingRef.current = false
     }
   }
 
@@ -2161,6 +2183,7 @@ function MpesaPayCard({
   const [pin, setPin] = useState('')
   const [receipt, setReceipt] = useState<StkReceipt | null>(null)
   const [checkoutId, setCheckoutId] = useState<string | null>(null)
+  const submittingRef = useRef(false)
 
   const amount = amountInput.trim() === '' ? defaultAmount : Number(amountInput)
   const minimum = sandboxMode ? 1 : 100
@@ -2269,6 +2292,10 @@ function MpesaPayCard({
   }
 
   async function confirmSandboxPin() {
+    if (submittingRef.current) {
+      return
+    }
+
     if (!/^\d{4}$/.test(pin)) {
       setMessage('Enter your 4-digit M-Pesa PIN.')
       return
@@ -2282,6 +2309,7 @@ function MpesaPayCard({
       return
     }
 
+    submittingRef.current = true
     setStage('processing')
     setMessage('Confirming with Safaricom Daraja…')
     await sleep(1400)
@@ -2309,6 +2337,8 @@ function MpesaPayCard({
     } catch (error) {
       setStage('error')
       setMessage(error instanceof Error ? error.message : 'The payment could not be posted.')
+    } finally {
+      submittingRef.current = false
     }
   }
 

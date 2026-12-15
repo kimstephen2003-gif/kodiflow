@@ -888,6 +888,7 @@ interface UnitRow {
   status: string | null
   tenant_name: string | null
   tenant_phone: string | null
+  phone?: string | null
   move_in_date: string | null
   deposit_amount: number | null
   water_meter_previous: number | null
@@ -1113,7 +1114,7 @@ function rowToUnit(row: UnitRow): Unit {
     rentAmount: toNumber(row.rent_amount),
     status: normalizeUnitStatus(row.status),
     tenantName: row.tenant_name,
-    tenantPhone: row.tenant_phone,
+    tenantPhone: row.tenant_phone ?? row.phone ?? null,
     moveInDate: row.move_in_date,
     depositAmount: toNumber(row.deposit_amount),
     waterMeterPrevious: toNumber(row.water_meter_previous),
@@ -1660,9 +1661,26 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
     setPayments((current) => {
       const merged = new Map(current.map((payment) => [payment.id, payment]))
+      const references = new Set(
+        current
+          .map((payment) => payment.reference.trim().toLowerCase())
+          .filter((reference) => reference !== ''),
+      )
 
       for (const payment of unitPayments) {
+        const reference = payment.reference.trim().toLowerCase()
+
+        // Skip the same payment arriving again under a different local id
+        // (optimistic STK entry vs. the Supabase row) so balances never double.
+        if (merged.has(payment.id) || (reference !== '' && references.has(reference))) {
+          continue
+        }
+
         merged.set(payment.id, payment)
+
+        if (reference !== '') {
+          references.add(reference)
+        }
       }
 
       return [...merged.values()]
