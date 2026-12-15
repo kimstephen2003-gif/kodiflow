@@ -473,7 +473,7 @@ async function downloadTaxSummaryPdf(
 
   const canvas = await html2canvas(element, {
     scale: 2,
-    backgroundColor: '#F7F5F0',
+    backgroundColor: '#F4F7FC',
     useCORS: true,
     logging: false,
   })

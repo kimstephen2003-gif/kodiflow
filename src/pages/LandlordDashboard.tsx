@@ -298,7 +298,7 @@ function KpiCard({
   return (
     <ScrollReveal className="h-full">
       <TiltSpotlightCard className="h-full">
-        <article className="spotlight-card pulse-box h-full rounded-md border border-border bg-surface p-lg shadow-card">
+        <article className="spotlight-card pulse-box h-full rounded-md border border-border bg-surface p-md shadow-card sm:p-lg">
           <div className="flex items-start justify-between gap-sm">
             <p className="text-label text-text-muted">{label}</p>
             <span
@@ -307,7 +307,7 @@ function KpiCard({
               <Icon className="size-4" aria-hidden="true" />
             </span>
           </div>
-          <div className="mt-md flex flex-wrap items-center gap-sm">
+          <div className="mt-md flex min-w-0 flex-wrap items-center gap-sm">
             <AnimatedNumber value={value} prefix="KES " className={`text-kpi ${valueClassName}`} />
             {badge}
           </div>
@@ -3696,7 +3696,7 @@ export function LandlordDashboard() {
                   selectProperty(property.id)
                   setSelectedUnitId(null)
                 }}
-                className={`focus-ring relative shrink-0 rounded-md border px-md py-sm text-left text-label ${
+                className={`focus-ring relative min-h-11 shrink-0 rounded-md border px-md py-sm text-left text-label ${
                   isActive
                     ? 'border-primary text-primary-contrast'
                     : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
@@ -3802,7 +3802,7 @@ export function LandlordDashboard() {
         <>
       <section
         aria-label="Key performance indicators"
-        className="mt-lg grid gap-md sm:grid-cols-2 xl:grid-cols-4"
+        className="mt-lg grid grid-cols-2 gap-sm sm:gap-md xl:grid-cols-4 max-sm:[&>*:last-child]:col-span-2"
       >
         <KpiCard
           label="Gross Expected (Rent + Utilities)"
@@ -4094,7 +4094,7 @@ export function LandlordDashboard() {
                         type="button"
                         aria-pressed={isActive}
                         onClick={() => setFilter(option.value)}
-                        className={`focus-ring relative rounded-full border px-sm py-xs text-caption ${
+                        className={`focus-ring relative min-h-11 rounded-full border px-sm py-xs text-caption ${
                           isActive
                             ? 'border-primary text-primary-contrast'
                             : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
@@ -4141,7 +4141,85 @@ export function LandlordDashboard() {
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="mt-md grid gap-sm md:hidden">
+              {filteredUnits.length > 0 ? (
+                filteredUnits.map((billing) => {
+                  const { unit } = billing
+                  const waterLine = billing.lineItems.find((item) => item.type === 'water')
+                  const electricityLine = billing.lineItems.find(
+                    (item) => item.type === 'electricity',
+                  )
+                  const status = unitStatusMeta(billing)
+
+                  return (
+                    <button
+                      key={unit.id}
+                      type="button"
+                      onClick={() => openUnit(billing)}
+                      aria-label={`Edit unit ${unit.unitNumber}`}
+                      className="focus-ring w-full min-w-0 rounded-md border border-border bg-surface p-md text-left shadow-card transition-colors active:bg-surface-subtle"
+                    >
+                      <div className="flex items-start justify-between gap-sm">
+                        <div className="min-w-0">
+                          <p className="truncate text-label text-text">
+                            Unit {unit.unitNumber}
+                          </p>
+                          <p className="truncate text-caption text-text-muted">
+                            {unit.tenantName ?? 'Vacant'} · {unit.type} ·{' '}
+                            {floorDisplayLabel(unit.floor)}
+                          </p>
+                        </div>
+                        <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                      </div>
+                      <dl className="mt-sm grid grid-cols-2 gap-x-sm gap-y-xs text-caption">
+                        <div className="flex min-w-0 items-center justify-between gap-xs">
+                          <dt className="text-text-muted">Rent</dt>
+                          <dd className="truncate text-amount text-text">
+                            {formatKes(unit.rentAmount)}
+                          </dd>
+                        </div>
+                        <div className="flex min-w-0 items-center justify-between gap-xs">
+                          <dt className="text-text-muted">Water</dt>
+                          <dd className="truncate text-amount text-text">
+                            {formatKes(waterLine?.amount ?? 0)}
+                          </dd>
+                        </div>
+                        <div className="flex min-w-0 items-center justify-between gap-xs">
+                          <dt className="text-text-muted">Electricity</dt>
+                          <dd className="truncate text-amount text-text">
+                            {activeProperty.electricityBillingMode === 'direct_token'
+                              ? 'Prepaid'
+                              : formatKes(electricityLine?.amount ?? 0)}
+                          </dd>
+                        </div>
+                        <div className="flex min-w-0 items-center justify-between gap-xs">
+                          <dt className="text-text-muted">Billed</dt>
+                          <dd className="truncate text-amount text-text">
+                            {formatKes(billing.totalBilled)}
+                          </dd>
+                        </div>
+                      </dl>
+                      <div className="mt-sm flex items-center justify-between gap-sm border-t border-border pt-sm">
+                        <span className="text-caption text-text-muted">Balance due</span>
+                        <span
+                          className={`text-amount ${
+                            billing.balanceDue > 0 ? 'text-danger' : 'text-success'
+                          }`}
+                        >
+                          {formatKes(billing.balanceDue)}
+                        </span>
+                      </div>
+                    </button>
+                  )
+                })
+              ) : (
+                <p className="rounded-md border border-dashed border-border p-md text-center text-label text-text-muted">
+                  No units match this filter.
+                </p>
+              )}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full min-w-[72rem] border-collapse text-left">
                 <thead>
                   <tr className="bg-surface-subtle">

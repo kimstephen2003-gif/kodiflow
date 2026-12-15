@@ -1125,7 +1125,7 @@ export function CaretakerView() {
                 <select
                   value={activeProperty.id}
                   onChange={(event) => selectProperty(event.target.value)}
-                  className="focus-ring max-w-[9rem] rounded-sm border border-border bg-background px-sm py-xs text-caption text-text hover:border-secondary/40"
+                  className="focus-ring min-h-11 max-w-[9rem] rounded-sm border border-border bg-background px-sm py-xs text-caption text-text hover:border-secondary/40"
                 >
                   {activeWorkspace.properties.map((property) => (
                     <option key={property.id} value={property.id}>
@@ -1213,7 +1213,7 @@ export function CaretakerView() {
         {needsGate ? null : (
           <nav
             aria-label="Caretaker sections"
-            className="sticky bottom-0 z-20 grid grid-cols-3 border-t border-border bg-surface sm:rounded-b-lg"
+            className="pb-safe sticky bottom-0 z-20 grid grid-cols-3 border-t border-border bg-surface sm:rounded-b-lg"
           >
             {tabOptions.map((option) => {
               const Icon = option.icon
@@ -1225,7 +1225,7 @@ export function CaretakerView() {
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => setTab(option.value)}
-                  className={`focus-ring relative flex flex-col items-center gap-xs border-t-2 px-sm py-sm text-caption ${
+                  className={`focus-ring relative flex min-h-14 flex-col items-center justify-center gap-xs border-t-2 px-sm py-sm text-caption ${
                     isActive
                       ? 'border-primary bg-accent-soft text-accent-text'
                       : 'border-transparent text-text-muted hover:bg-surface-subtle hover:text-text'

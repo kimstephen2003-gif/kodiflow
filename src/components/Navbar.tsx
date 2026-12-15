@@ -69,6 +69,37 @@ export function Navbar() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const ownerMenuRef = useRef<HTMLDivElement>(null)
   const roleDisabled = activePage === 'showcase' || caretakerLocked
+  const mobileNavVisible =
+    !caretakerLocked && !(activePage === 'workspace' && activeRole === 'caretaker')
+  const mobileNavItems = [
+    {
+      key: 'showcase',
+      label: 'Showcase',
+      icon: LayoutGrid,
+      active: activePage === 'showcase',
+      onSelect: () => setActivePage('showcase'),
+    },
+    {
+      key: 'landlord',
+      label: 'Landlord',
+      icon: ShieldCheck,
+      active: activePage === 'workspace' && activeRole === 'landlord',
+      onSelect: () => {
+        setActivePage('workspace')
+        setActiveRole('landlord')
+      },
+    },
+    {
+      key: 'caretaker',
+      label: 'Caretaker',
+      icon: KeyRound,
+      active: activePage === 'workspace' && activeRole === 'caretaker',
+      onSelect: () => {
+        setActivePage('workspace')
+        setActiveRole('caretaker')
+      },
+    },
+  ]
   const { scrollY } = useScroll()
   const [condensed, setCondensed] = useState(false)
 
@@ -135,8 +166,9 @@ export function Navbar() {
   }, [ownerMenuOpen])
 
   return (
-    <motion.header
-      initial={false}
+    <>
+      <motion.header
+        initial={false}
       animate={{ height: condensed ? 'var(--nav-height-condensed)' : 'var(--nav-height)' }}
       transition={{ duration: 0.24, ease: 'easeOut' }}
       className="navbar-glass sticky top-0 z-40 overflow-visible border-b border-border text-text"
@@ -163,7 +195,7 @@ export function Navbar() {
           </button>
         </div>
 
-        <div className="flex shrink-0 items-center whitespace-nowrap">
+        <div className="hidden shrink-0 items-center whitespace-nowrap md:flex">
           {caretakerLocked ? (
             <span className="inline-flex items-center gap-xs rounded-full border border-accent/40 bg-accent-soft px-sm py-xs text-caption text-accent-text">
               <KeyRound className="size-3" aria-hidden="true" />
@@ -189,7 +221,7 @@ export function Navbar() {
               aria-expanded={ownerMenuOpen}
               aria-label={`Owner workspace: ${ownerDisplayName}, ${buildingLabel(activeWorkspace.properties.length)}`}
               onClick={() => setOwnerMenuOpen((open) => !open)}
-              className="focus-ring flex h-10 max-w-[180px] shrink-0 items-center gap-2 whitespace-nowrap rounded-md border border-border bg-surface px-sm text-left text-text hover:border-accent/50 hover:bg-surface-subtle"
+              className="focus-ring flex h-11 max-w-[180px] shrink-0 items-center gap-2 whitespace-nowrap rounded-md border border-border bg-surface px-sm text-left text-text hover:border-accent/50 hover:bg-surface-subtle sm:h-10"
             >
               <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-primary text-caption text-primary-contrast">
                 {getInitials(ownerDisplayName)}
@@ -335,7 +367,7 @@ export function Navbar() {
               }}
               title={user.email ? `Signed in as ${user.email}` : 'Sign out'}
               aria-label="Sign out of owner account"
-              className="focus-ring inline-flex h-10 shrink-0 items-center gap-xs rounded-full border border-border bg-surface px-sm text-label text-text hover:border-accent/50 hover:bg-surface-subtle"
+              className="focus-ring inline-flex h-11 shrink-0 items-center gap-xs rounded-full border border-border bg-surface px-sm text-label text-text hover:border-accent/50 hover:bg-surface-subtle sm:h-10"
             >
               <LogOut className="size-4" aria-hidden="true" />
               <span className="hidden xl:inline">Sign Out</span>
@@ -345,7 +377,7 @@ export function Navbar() {
               type="button"
               onClick={() => openAuthModal('signin')}
               aria-label="Owner sign in"
-              className="focus-ring inline-flex h-10 shrink-0 items-center gap-xs rounded-full border border-border bg-surface px-sm text-label text-text hover:border-accent/50 hover:bg-surface-subtle"
+              className="focus-ring inline-flex h-11 shrink-0 items-center gap-xs rounded-full border border-border bg-surface px-sm text-label text-text hover:border-accent/50 hover:bg-surface-subtle sm:h-10"
             >
               <UserRound className="size-4" aria-hidden="true" />
               <span className="hidden xl:inline">Owner Sign In</span>
@@ -360,7 +392,7 @@ export function Navbar() {
               }}
               aria-label="Install KodiFlow app"
               title="Install KodiFlow as an app"
-              className="focus-ring inline-flex h-10 shrink-0 items-center gap-xs rounded-md border border-accent/50 bg-accent-soft px-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
+              className="focus-ring inline-flex h-11 shrink-0 items-center gap-xs rounded-md border border-accent/50 bg-accent-soft px-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70 sm:h-10"
             >
               <Download className="size-4" aria-hidden="true" />
               <span className="hidden xl:inline">Install App</span>
@@ -372,7 +404,7 @@ export function Navbar() {
             onClick={toggleTheme}
             aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
             title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="focus-ring inline-flex size-10 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text hover:border-accent/50 hover:bg-surface-subtle"
+            className="focus-ring inline-flex size-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text hover:border-accent/50 hover:bg-surface-subtle sm:size-10"
           >
             {theme === 'dark' ? (
               <Sun className="size-4" aria-hidden="true" />
@@ -383,5 +415,39 @@ export function Navbar() {
         </div>
       </div>
     </motion.header>
+      {mobileNavVisible ? (
+        <nav
+          aria-label="Primary navigation"
+          className="pb-safe fixed inset-x-0 bottom-0 z-40 grid grid-cols-3 border-t border-border bg-surface md:hidden"
+        >
+          {mobileNavItems.map((item) => {
+            const Icon = item.icon
+
+            return (
+              <button
+                key={item.key}
+                type="button"
+                aria-current={item.active ? 'page' : undefined}
+                onClick={item.onSelect}
+                className={`focus-ring relative flex min-h-14 flex-col items-center justify-center gap-xs px-sm py-xs text-caption ${
+                  item.active
+                    ? 'text-primary'
+                    : 'text-text-muted hover:bg-surface-subtle hover:text-text'
+                }`}
+              >
+                {item.active ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-primary"
+                  />
+                ) : null}
+                <Icon className="size-5" aria-hidden="true" />
+                {item.label}
+              </button>
+            )
+          })}
+        </nav>
+      ) : null}
+    </>
   )
 }

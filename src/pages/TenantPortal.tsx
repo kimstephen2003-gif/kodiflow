@@ -1973,21 +1973,21 @@ function StatementCard({ billing }: { billing: UnitBilling }) {
       </header>
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[30rem] border-collapse text-left">
+        <table className="w-full min-w-0 border-collapse text-left">
           <thead>
             <tr className="bg-surface-subtle text-caption uppercase tracking-wide text-text-muted">
-              <th className="px-lg py-sm font-semibold">Charge</th>
-              <th className="px-lg py-sm text-right font-semibold">Qty</th>
-              <th className="px-lg py-sm text-right font-semibold">Rate</th>
-              <th className="px-lg py-sm text-right font-semibold">Amount</th>
+              <th className="px-sm sm:px-lg py-sm font-semibold">Charge</th>
+              <th className="px-sm sm:px-lg py-sm text-right font-semibold">Qty</th>
+              <th className="px-sm sm:px-lg py-sm text-right font-semibold">Rate</th>
+              <th className="px-sm sm:px-lg py-sm text-right font-semibold">Amount</th>
             </tr>
           </thead>
           <tbody>
             {billing.lineItems.length > 0 ? (
               billing.lineItems.map((item) => (
                 <tr key={item.id} className="border-t border-border">
-                  <td className="px-lg py-sm text-label text-text">{item.description}</td>
-                  <td className="px-lg py-sm text-right font-mono text-caption tabular-nums text-text-muted">
+                  <td className="px-sm sm:px-lg py-sm text-label text-text">{item.description}</td>
+                  <td className="px-sm sm:px-lg py-sm text-right font-mono text-caption tabular-nums text-text-muted">
                     {item.quantity === null
                       ? '—'
                       : `${formatNumber(item.quantity)}${
@@ -1998,17 +1998,17 @@ function StatementCard({ billing }: { billing: UnitBilling }) {
                               : ''
                         }`}
                   </td>
-                  <td className="px-lg py-sm text-right font-mono text-caption tabular-nums text-text-muted">
+                  <td className="px-sm sm:px-lg py-sm text-right font-mono text-caption tabular-nums text-text-muted">
                     {item.rate === null ? '—' : formatKes(item.rate)}
                   </td>
-                  <td className="px-lg py-sm text-right font-mono text-amount tabular-nums text-text">
+                  <td className="px-sm sm:px-lg py-sm text-right font-mono text-amount tabular-nums text-text">
                     {formatKes(item.amount)}
                   </td>
                 </tr>
               ))
             ) : (
               <tr className="border-t border-border">
-                <td colSpan={4} className="px-lg py-md text-center text-caption text-text-muted">
+                <td colSpan={4} className="px-sm sm:px-lg py-md text-center text-caption text-text-muted">
                   No billable items for this unit.
                 </td>
               </tr>
@@ -2016,27 +2016,27 @@ function StatementCard({ billing }: { billing: UnitBilling }) {
           </tbody>
           <tfoot>
             <tr className="border-t border-border bg-background">
-              <td colSpan={3} className="px-lg py-sm text-label text-text-muted">
+              <td colSpan={3} className="px-sm sm:px-lg py-sm text-label text-text-muted">
                 Total billed
               </td>
-              <td className="px-lg py-sm text-right font-mono text-amount tabular-nums text-text">
+              <td className="px-sm sm:px-lg py-sm text-right font-mono text-amount tabular-nums text-text">
                 {formatKes(billing.totalBilled)}
               </td>
             </tr>
             <tr className="border-t border-border bg-background">
-              <td colSpan={3} className="px-lg py-sm text-label text-success">
+              <td colSpan={3} className="px-sm sm:px-lg py-sm text-label text-success">
                 Less payments received
               </td>
-              <td className="px-lg py-sm text-right font-mono text-amount tabular-nums text-success">
+              <td className="px-sm sm:px-lg py-sm text-right font-mono text-amount tabular-nums text-success">
                 -{formatKes(billing.totalPaid)}
               </td>
             </tr>
             <tr className="border-t-2 border-primary bg-surface">
-              <td colSpan={3} className="px-lg py-md text-label text-primary">
+              <td colSpan={3} className="px-sm sm:px-lg py-md text-label text-primary">
                 Balance due
               </td>
               <td
-                className={`px-lg py-md text-right font-mono text-kpi tabular-nums ${
+                className={`px-sm sm:px-lg py-md text-right font-mono text-kpi tabular-nums ${
                   billing.balanceDue > 0 ? 'text-danger' : 'text-success'
                 }`}
               >

@@ -29,6 +29,8 @@ function App() {
   const effectivePage = caretakerLocked ? 'workspace' : activePage
   const effectiveRole = caretakerLocked ? 'caretaker' : activeRole
   const activeViewKey = effectivePage === 'showcase' ? 'showcase' : `workspace-${effectiveRole}`
+  const mobileNavVisible =
+    !caretakerLocked && !(effectivePage === 'workspace' && effectiveRole === 'caretaker')
   const receiptPayment = receiptPaymentId
     ? (payments.find((payment) => payment.id === receiptPaymentId) ?? null)
     : null
@@ -92,7 +94,13 @@ function App() {
   return (
     <MotionConfig reducedMotion="user">
       <SmoothScroll>
-        <div className="flex min-h-screen flex-col bg-background text-text">
+        <div
+          className={`flex min-h-screen flex-col bg-background text-text ${
+            mobileNavVisible
+              ? 'pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0'
+              : ''
+          }`}
+        >
           <Navbar />
 
           <main className="flex-1">
