@@ -346,7 +346,7 @@ export function PortfolioLedgerModal({ onClose }: PortfolioLedgerModalProps) {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 overflow-x-auto overflow-y-auto">
           {filteredEntries.length > 0 ? (
             <table className="w-full min-w-[48rem] border-collapse text-left">
               <thead className="sticky top-0 z-10 bg-surface-subtle">

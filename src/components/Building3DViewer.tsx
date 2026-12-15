@@ -550,7 +550,7 @@ export function Building3DViewer() {
         />
       </Canvas>
 
-      <div className="pulse-box absolute right-sm top-sm z-10 w-60 rounded-md border border-border bg-surface p-sm shadow-elevated">
+      <div className="pulse-box absolute right-sm top-sm z-10 w-60 max-w-[calc(100%-1.5rem)] rounded-md border border-border bg-surface p-sm shadow-elevated">
         <div className="flex items-start justify-between gap-xs">
           <div className="min-w-0">
             <p className="text-caption uppercase tracking-wide text-text-muted">Unit</p>
@@ -599,7 +599,7 @@ export function Building3DViewer() {
           type="button"
           aria-label="Rotate building left"
           onClick={() => nudgeAzimuth(-1)}
-          className="focus-ring inline-flex size-8 items-center justify-center rounded-full border border-border bg-surface text-text shadow-card hover:border-accent"
+          className="focus-ring inline-flex size-11 items-center justify-center rounded-full border border-border bg-surface text-text shadow-card hover:border-accent sm:size-8"
         >
           <ArrowLeft className="size-3.5" aria-hidden="true" />
         </button>
@@ -607,7 +607,7 @@ export function Building3DViewer() {
           type="button"
           aria-label="Rotate building right"
           onClick={() => nudgeAzimuth(1)}
-          className="focus-ring inline-flex size-8 items-center justify-center rounded-full border border-border bg-surface text-text shadow-card hover:border-accent"
+          className="focus-ring inline-flex size-11 items-center justify-center rounded-full border border-border bg-surface text-text shadow-card hover:border-accent sm:size-8"
         >
           <ArrowRight className="size-3.5" aria-hidden="true" />
         </button>

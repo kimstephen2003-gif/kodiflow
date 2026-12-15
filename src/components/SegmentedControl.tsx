@@ -76,7 +76,7 @@ export function SegmentedControl<T extends string>({
             aria-pressed={isActive}
             disabled={disabled}
             onClick={() => onChange(option.value)}
-            className={`focus-ring relative inline-flex items-center justify-center gap-xs whitespace-nowrap rounded-full px-sm py-xs text-label ${
+            className={`focus-ring relative inline-flex min-h-11 items-center justify-center gap-xs whitespace-nowrap rounded-full px-sm py-xs text-label sm:min-h-0 ${
               isActive ? activeText : inactiveTone
             } ${disabled ? 'disabled:cursor-not-allowed' : ''}`}
           >

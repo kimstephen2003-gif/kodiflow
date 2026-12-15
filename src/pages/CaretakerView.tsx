@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { Button } from '../components/Button'
 import { Breathing, PopIn } from '../components/AttentionSeekers'
+import { ActionMenu, ActionMenuItem } from '../components/ActionMenu'
 import { MeterCameraModal } from '../components/MeterCameraModal'
 import { MeterPhotoLightbox } from '../components/MeterPhotoLightbox'
 import { MagneticButton } from '../components/MotionPrimitives'
@@ -567,8 +568,9 @@ function MetersPanel({
             ))}
           </div>
         ) : (
-          <div className="rounded-md border border-border bg-surface p-md text-center text-caption text-text-muted shadow-card">
-            No occupied units in this building.
+          <div className="flex items-center gap-sm rounded-md border border-dashed border-border bg-surface p-md text-caption text-text-muted shadow-card">
+            <House className="size-4 shrink-0" aria-hidden="true" />
+            No occupied units in this building yet.
           </div>
         )
       ) : null}
@@ -1150,44 +1152,30 @@ export function CaretakerView() {
                 {caretakerSession.fullName} on duty
               </StatusBadge>
             ) : null}
-            <button
-              type="button"
-              onClick={handleCopyLink}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+            <ActionMenu
+              ariaLabel="Caretaker actions"
+              label="Actions"
+              className="ml-auto"
             >
-              {linkCopied ? (
-                <Check className="size-3" aria-hidden="true" />
-              ) : (
-                <Copy className="size-3" aria-hidden="true" />
-              )}
-              {linkCopied ? 'Link Copied' : 'Copy Caretaker Link'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setRapidMeterOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
-            >
-              <Gauge className="size-3" aria-hidden="true" />
-              Rapid Meter Sheet
-            </button>
-            {caretakerSession ? (
-              <button
-                type="button"
-                onClick={endCaretakerSession}
-                className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
-              >
-                <X className="size-3" aria-hidden="true" />
-                End shift
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => setUnlockOpen(true)}
-              className="focus-ring ml-auto inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
-            >
-              <KeyRound className="size-3" aria-hidden="true" />
-              Landlord Unlock
-            </button>
+              <ActionMenuItem
+                icon={Copy}
+                label={linkCopied ? 'Link copied' : 'Copy caretaker link'}
+                onSelect={handleCopyLink}
+              />
+              <ActionMenuItem
+                icon={Gauge}
+                label="Rapid meter sheet"
+                onSelect={() => setRapidMeterOpen(true)}
+              />
+              {caretakerSession ? (
+                <ActionMenuItem icon={X} label="End shift" onSelect={endCaretakerSession} />
+              ) : null}
+              <ActionMenuItem
+                icon={KeyRound}
+                label="Landlord unlock"
+                onSelect={() => setUnlockOpen(true)}
+              />
+            </ActionMenu>
           </div>
 
           {syncError ? (
@@ -1201,15 +1189,25 @@ export function CaretakerView() {
         </header>
 
         <main className="flex-1 p-md">
-          {needsGate ? (
-            <CaretakerGate onLandlordUnlock={() => setUnlockOpen(true)} />
-          ) : tab === 'meters' ? (
-            <MetersPanel utility={utility} onUtilityChange={setUtility} />
-          ) : tab === 'repairs' ? (
-            <RepairsQueuePanel />
-          ) : (
-            <UnitsPanel />
-          )}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={needsGate ? 'gate' : tab}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+            >
+              {needsGate ? (
+                <CaretakerGate onLandlordUnlock={() => setUnlockOpen(true)} />
+              ) : tab === 'meters' ? (
+                <MetersPanel utility={utility} onUtilityChange={setUtility} />
+              ) : tab === 'repairs' ? (
+                <RepairsQueuePanel />
+              ) : (
+                <UnitsPanel />
+              )}
+            </motion.div>
+          </AnimatePresence>
         </main>
 
         {needsGate ? null : (

@@ -25,6 +25,7 @@ import {
   fadingStagger,
 } from '../components/AttentionSeekers'
 import { Button } from '../components/Button'
+import { HairlineBuilding } from '../components/HairlineBuilding'
 import {
   MagneticButton,
   ScrollReveal,
@@ -539,11 +540,11 @@ function TenantLookupCard() {
 }
 
 export function LandingShowcase() {
-  const { setActivePage, openAuthModal } = useKodi()
+  const { setActivePage } = useKodi()
 
   return (
     <div>
-      <section className="bg-background">
+      <section className="relative overflow-hidden bg-background">
         <div className="mx-auto grid max-w-page items-center gap-xl px-md pb-xl pt-xl lg:grid-cols-12 lg:px-lg lg:pt-2xl">
           <motion.div
             variants={fadingStagger}
@@ -562,7 +563,7 @@ export function LandingShowcase() {
             </motion.span>
 
             <motion.h1 variants={fading} className="mt-lg text-hero text-primary">
-              Every shilling, meter, and unit—in motion.
+              Every shilling, meter, and unit in motion.
             </motion.h1>
 
             <motion.p
@@ -581,13 +582,12 @@ export function LandingShowcase() {
               <Pulse className="w-full sm:w-auto">
                 <MagneticButton className="w-full sm:w-auto">
                   <Button
-                    variant="accent"
                     pressable
                     onClick={() => setActivePage('workspace')}
-                    className="w-full px-lg py-md sm:w-auto"
-                    aria-label="Explore the live KodiFlow workspace"
+                    className="min-h-11 w-full px-lg py-md sm:w-auto"
+                    aria-label="Launch the live KodiFlow workspace"
                   >
-                    Explore Live Workspace
+                    Launch Live Workspace
                     <Bounce axis="x">
                       <ArrowRight className="size-4" aria-hidden="true" />
                     </Bounce>
@@ -597,11 +597,15 @@ export function LandingShowcase() {
               <Button
                 pressable
                 variant="secondary"
-                className="px-lg py-md"
-                onClick={() => openAuthModal('signup')}
+                className="min-h-11 px-lg py-md"
+                onClick={() =>
+                  document
+                    .getElementById('demo')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
               >
-                Create Owner Account
-                <ArrowUpRight className="size-4" aria-hidden="true" />
+                Explore Demo
+                <ChevronDown className="size-4" aria-hidden="true" />
               </Button>
             </motion.div>
 
@@ -628,19 +632,23 @@ export function LandingShowcase() {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5, ease: 'easeOut', delay: 0.1 }}
           >
-            <motion.div
-              animate={{ y: [0, -6, 0] }}
-              transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
-            >
-              <ProductStage />
-            </motion.div>
+            <figure className="relative overflow-hidden rounded-lg border border-border bg-surface p-md shadow-card">
+              <figcaption className="flex items-center justify-between gap-sm pb-sm text-caption uppercase tracking-wide text-text-muted">
+                <span>Building section · architectural view</span>
+                <span className="inline-flex items-center gap-xs normal-case text-accent">
+                  <Sparkles className="size-3" aria-hidden="true" />
+                  Cursor-reactive blueprint
+                </span>
+              </figcaption>
+              <HairlineBuilding />
+            </figure>
           </motion.div>
         </div>
 
         <div className="flex justify-center pb-md">
           <a
-            href="#features"
-            aria-label="Scroll to the product features"
+            href="#demo"
+            aria-label="Scroll to the interactive product demo"
             className="focus-ring rounded-full p-xs text-primary hover:bg-surface-subtle"
           >
             <Bounce>
@@ -648,6 +656,26 @@ export function LandingShowcase() {
             </Bounce>
           </a>
         </div>
+      </section>
+
+      <section
+        id="demo"
+        aria-label="Interactive product demo"
+        className="mx-auto w-full max-w-page scroll-mt-24 px-md pb-xl lg:px-lg"
+      >
+        <div className="flex flex-col gap-md md:flex-row md:items-end md:justify-between">
+          <div>
+            <p className="text-caption uppercase tracking-wide text-primary">Interactive demo</p>
+            <h2 className="mt-xs text-title text-primary">See the ledger before you sign in.</h2>
+          </div>
+          <p className="max-w-copy text-body text-text-muted">
+            Flip between the landlord cashflow view, the caretaker meter simulator, and the 3D
+            building model.
+          </p>
+        </div>
+        <ScrollReveal className="mt-lg">
+          <ProductStage />
+        </ScrollReveal>
       </section>
 
       <section

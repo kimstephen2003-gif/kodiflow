@@ -41,7 +41,7 @@ export function ModalShell({
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 10 }}
         transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-        className={`pulse-box relative max-h-screen w-full ${maxWidth} overflow-y-auto rounded-lg border border-border bg-surface p-lg shadow-elevated`}
+        className={`pulse-box relative max-h-screen w-full ${maxWidth} overscroll-contain overflow-y-auto rounded-lg border border-border bg-surface p-lg shadow-elevated`}
       >
         <div className="flex items-start justify-between gap-sm border-b border-border pb-md">
           <div className="flex items-center gap-sm">
@@ -59,7 +59,7 @@ export function ModalShell({
             type="button"
             onClick={onClose}
             aria-label={`Close ${title.toLowerCase()} dialog`}
-            className="focus-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-background hover:text-text"
+            className="focus-ring inline-flex size-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-background hover:text-text sm:size-9"
           >
             <X className="size-4" aria-hidden="true" />
           </button>

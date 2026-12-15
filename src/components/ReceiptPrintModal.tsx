@@ -1,8 +1,9 @@
 import { forwardRef, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { motion } from 'motion/react'
-import { Check, Copy, Download, ImageDown, Loader2, Share2, X } from 'lucide-react'
+import { Copy, Download, ImageDown, Loader2, Share2, X } from 'lucide-react'
 import { Button } from './Button'
+import { ActionMenu, ActionMenuItem } from './ActionMenu'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
 import {
@@ -562,22 +563,9 @@ export function ReceiptPrintModal({ unitId, paymentId, onClose }: ReceiptPrintMo
             Downloads directly to your device as PDF or PNG. Share the link or send it on
             WhatsApp.
           </p>
-          <div className="flex flex-wrap gap-sm">
-            <Button variant="secondary" onClick={onClose}>
+          <div className="flex flex-wrap items-center gap-sm">
+            <Button variant="ghost" onClick={onClose}>
               Close
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={handleCopyLink}
-              disabled={!receiptLink}
-              className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
-            >
-              {copied ? (
-                <Check className="size-4" aria-hidden="true" />
-              ) : (
-                <Copy className="size-4" aria-hidden="true" />
-              )}
-              {copied ? 'Link Copied' : 'Copy Receipt Link'}
             </Button>
             <Button
               variant="secondary"
@@ -588,21 +576,25 @@ export function ReceiptPrintModal({ unitId, paymentId, onClose }: ReceiptPrintMo
               <Share2 className="size-4" aria-hidden="true" />
               Share on WhatsApp
             </Button>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                void handleDownload('png')
-              }}
-              disabled={exporting !== null}
-              className="disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+            <ActionMenu
+              ariaLabel="More receipt actions"
+              label="More"
+              align="right"
+              side="top"
             >
-              {exporting === 'png' ? (
-                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <ImageDown className="size-4" aria-hidden="true" />
-              )}
-              {exporting === 'png' ? 'Saving PNG…' : 'Save Image (PNG)'}
-            </Button>
+              <ActionMenuItem
+                icon={Copy}
+                label={copied ? 'Link copied' : 'Copy receipt link'}
+                onSelect={handleCopyLink}
+              />
+              <ActionMenuItem
+                icon={ImageDown}
+                label="Save image (PNG)"
+                onSelect={() => {
+                  void handleDownload('png')
+                }}
+              />
+            </ActionMenu>
             <Button
               onClick={() => {
                 void handleDownload('pdf')

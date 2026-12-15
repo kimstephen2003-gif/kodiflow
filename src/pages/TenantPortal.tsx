@@ -561,6 +561,14 @@ export function TenantPortal() {
             onSelect={setSelectedUnitId}
           />
         ) : null}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={tenantSession ? 'portal' : 'auth'}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
+          >
         {tenantSession && selectedMatch && billing ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-sm">
@@ -685,6 +693,8 @@ export function TenantPortal() {
             </section>
           </div>
         )}
+          </motion.div>
+        </AnimatePresence>
       </main>
 
       <footer className="border-t border-border bg-surface">
@@ -1151,7 +1161,7 @@ function TenantAuthCard({
                     type="button"
                     onClick={() => setShowResetSecret((current) => !current)}
                     aria-label={showResetSecret ? 'Hide PIN / password' : 'Show PIN / password'}
-                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted before:absolute before:-inset-2 before:content-[''] hover:bg-surface-subtle hover:text-text"
                   >
                     {showResetSecret ? (
                       <EyeOff className="size-4" aria-hidden="true" />
@@ -1195,7 +1205,7 @@ function TenantAuthCard({
                         ? 'Hide confirm PIN / password'
                         : 'Show confirm PIN / password'
                     }
-                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted before:absolute before:-inset-2 before:content-[''] hover:bg-surface-subtle hover:text-text"
                   >
                     {showResetConfirmSecret ? (
                       <EyeOff className="size-4" aria-hidden="true" />
@@ -1298,7 +1308,7 @@ function TenantAuthCard({
                     type="button"
                     onClick={() => setShowSecret((current) => !current)}
                     aria-label={showSecret ? 'Hide PIN / password' : 'Show PIN / password'}
-                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                    className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted before:absolute before:-inset-2 before:content-[''] hover:bg-surface-subtle hover:text-text"
                   >
                     {showSecret ? (
                       <EyeOff className="size-4" aria-hidden="true" />
@@ -1354,7 +1364,7 @@ function TenantAuthCard({
                           ? 'Hide confirm PIN / password'
                           : 'Show confirm PIN / password'
                       }
-                      className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-surface-subtle hover:text-text"
+                      className="focus-ring absolute right-xs top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted before:absolute before:-inset-2 before:content-[''] hover:bg-surface-subtle hover:text-text"
                     >
                       {showConfirmSecret ? (
                         <EyeOff className="size-4" aria-hidden="true" />
@@ -2807,13 +2817,7 @@ function RepairStatusBadge({ status }: { status: MaintenanceStatus }) {
 
   if (status === 'in_progress') {
     return (
-      <span
-        className="inline-flex items-center gap-xs rounded-full border px-sm py-xs text-caption"
-        style={{
-          borderColor: 'rgba(15, 118, 110, 0.4)',
-          backgroundColor: 'rgba(15, 118, 110, 0.08)',
-        }}
-      >
+      <span className="inline-flex items-center gap-xs rounded-full border border-info/40 bg-info/10 px-sm py-xs text-caption text-info">
         <Eye className="size-3" aria-hidden="true" />
         Seen & Action Scheduled
       </span>
@@ -2844,7 +2848,7 @@ function RepairStatusTracker({ status }: { status: MaintenanceStatus }) {
           : isCurrent
             ? step.status === 'open'
               ? 'border-warning bg-warning/15 text-warning'
-              : 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E] dark:border-[#5ECFC4] dark:text-[#7FE0D6]'
+              : 'border-info bg-info/10 text-info'
             : 'border-border bg-surface text-text-muted'
 
         return (
@@ -2917,16 +2921,8 @@ function TenantRepairTicket({ ticket }: { ticket: MaintenanceTicket }) {
       <RepairStatusTracker status={ticket.status} />
 
       {ticket.status === 'in_progress' ? (
-        <div
-          className="mt-sm rounded-md border p-sm"
-          style={{
-            borderColor: 'rgba(15, 118, 110, 0.3)',
-            backgroundColor: 'rgba(15, 118, 110, 0.06)',
-          }}
-        >
-          <p
-            className="flex items-center gap-xs text-caption text-[#0F766E] dark:text-[#7FE0D6]"
-          >
+        <div className="mt-sm rounded-md border border-info/30 bg-info/5 p-sm">
+          <p className="flex items-center gap-xs text-caption text-info">
             <Eye className="size-3.5" aria-hidden="true" />
             Seen by{' '}
             {ticket.acknowledgedBy ? seenByLabel(ticket.acknowledgedBy) : 'Caretaker'}

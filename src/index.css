@@ -23,6 +23,7 @@
   --color-success: #2E6F40;
   --color-warning: #C98236;
   --color-danger: #B83A3A;
+  --color-info: #2B5F8A;
 
   /* 3D architectural model materials */
   --color-model-stone: #E5DFD3;
@@ -54,6 +55,10 @@
   --nav-height-condensed: 3.5rem;
   --shell-min-height: calc(100vh - 8rem);
   --opacity-disabled: 0.45;
+
+  /* Header surface: fully opaque so scrolling content never bleeds through */
+  --header-surface: var(--color-background);
+  --header-border: color-mix(in srgb, var(--color-border) 85%, var(--color-text) 15%);
 }
 
 /*  Dark mode - Deep Espresso surfaces, crisp warm text, Forest Green &
@@ -80,6 +85,7 @@
   --color-success: #7FC99A;
   --color-warning: #E0A458;
   --color-danger: #E68A82;
+  --color-info: #8FB8DA;
 
   /* 3D architectural model materials - warmer, darker night palette */
   --color-model-stone: #3B3530;
@@ -97,6 +103,9 @@
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-elevated: 0 14px 32px -8px rgba(0, 0, 0, 0.6), 0 4px 12px -4px rgba(0, 0, 0, 0.45);
   --shadow-focus: 0 0 0 3px rgba(224, 164, 88, 0.4);
+
+  --header-surface: var(--color-background);
+  --header-border: color-mix(in srgb, var(--color-border) 70%, var(--color-text) 30%);
 }
 
 @theme {
@@ -147,6 +156,7 @@
   --color-success: var(--color-success);
   --color-warning: var(--color-warning);
   --color-danger: var(--color-danger);
+  --color-info: var(--color-info);
 }
 
 @layer base {
@@ -187,10 +197,21 @@
     font-weight: 600;
     line-height: 1.08;
     letter-spacing: -0.02em;
+    text-wrap: balance;
   }
 
   h3 {
     font-family: var(--font-sans);
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
   }
 
   button,
@@ -209,10 +230,11 @@
 @layer components {
   .text-hero {
     font-family: var(--font-display);
-    font-size: 3rem;
+    font-size: clamp(2.25rem, 5.4vw, 3.6rem);
     font-weight: 600;
-    line-height: 1.08;
-    letter-spacing: -0.02em;
+    line-height: 1.05;
+    letter-spacing: -0.025em;
+    text-wrap: balance;
   }
 
   .text-title {
@@ -297,26 +319,23 @@
   background-size: var(--space-xl) var(--space-xl);
 }
 
-@keyframes kodi-box-pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(201, 130, 54, 0.32), var(--shadow-card);
-  }
-  70% {
-    box-shadow: 0 0 0 10px rgba(201, 130, 54, 0), var(--shadow-elevated);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(201, 130, 54, 0), var(--shadow-card);
-  }
-}
-
 .pulse-box {
-  transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.22s ease,
+    box-shadow 0.22s ease;
 }
 
 .pulse-box:hover {
-  border-color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-border));
   transform: translateY(-2px);
-  animation: kodi-box-pulse 1.35s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+  box-shadow: var(--shadow-elevated);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-box:hover {
+    transform: none;
+  }
 }
 
 .spotlight-card {
@@ -371,15 +390,36 @@
 }
 
 .navbar-glass {
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  background-color: color-mix(in srgb, var(--color-background) 88%, transparent);
+  /* Opaque header surface: no backdrop blur, no content bleed under the bar */
+  background-color: var(--header-surface);
+  border-bottom-color: var(--header-border);
+  box-shadow: 0 1px 0 0 var(--header-border);
 }
 
-/* Fixed light hex surfaces inside data cards must follow the theme. */
-:root[data-theme='dark'] .theme-card {
-  border-color: var(--color-border) !important;
-  background-color: var(--color-surface) !important;
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.touch-target {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+}
+
+@media (pointer: coarse) {
+  .touch-target {
+    min-height: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
 }
 
 /* In dark mode the brand ink flips to warm white, so solid brand fills

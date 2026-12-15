@@ -363,7 +363,7 @@ export function AuthModal() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-text/40 p-md"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-background/80 p-md"
         >
           <button
             type="button"
@@ -733,7 +733,7 @@ export function AuthModal() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
-            className="fixed inset-0 z-[85] flex items-center justify-center bg-text/40 p-md"
+            className="fixed inset-0 z-[85] flex items-center justify-center bg-background/80 p-md"
           >
             <button
               type="button"

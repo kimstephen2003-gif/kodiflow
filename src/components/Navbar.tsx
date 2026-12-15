@@ -250,6 +250,38 @@ export function Navbar() {
                     </button>
                   )
                 })}
+                <div className="mt-xs border-t border-border pt-xs md:hidden">
+                  <p className="px-sm py-xs text-caption uppercase tracking-wide text-text-muted">
+                    Preview role
+                  </p>
+                  <div className="grid grid-cols-2 gap-xs px-sm pb-xs">
+                    {roleOptions.map((option) => {
+                      const Icon = option.icon
+                      const isActive = activeRole === option.value
+
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isActive}
+                          disabled={roleDisabled}
+                          onClick={() => {
+                            setActiveRole(option.value)
+                            setOwnerMenuOpen(false)
+                          }}
+                          className={`focus-ring inline-flex min-h-11 items-center justify-center gap-xs rounded-sm border px-sm py-sm text-label disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)] ${
+                            isActive
+                              ? 'border-primary bg-primary text-primary-contrast'
+                              : 'border-border bg-surface text-text-muted hover:bg-surface-subtle hover:text-text'
+                          }`}
+                        >
+                          {Icon ? <Icon className="size-4" aria-hidden="true" /> : null}
+                          {option.label}                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
                 </motion.div>
               ) : null}
             </AnimatePresence>

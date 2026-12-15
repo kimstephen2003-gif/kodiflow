@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
@@ -31,6 +30,7 @@ import {
   KeyRound,
   Landmark,
   Layers,
+  LayoutDashboard,
   Lock,
   MapPin,
   MessageSquare,
@@ -50,7 +50,8 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { AnimatedNumber } from '../components/AnimatedNumber'
-import { Breathing, Pulse, Swing, fading, fadingStagger } from '../components/AttentionSeekers'
+import { ActionMenuItem } from '../components/ActionMenu'
+import { Breathing, fading } from '../components/AttentionSeekers'
 import { AddPropertyModal } from '../components/AddPropertyModal'
 import { AuditTrailModal } from '../components/AuditTrailModal'
 import { BillingCycleModal } from '../components/BillingCycleModal'
@@ -85,10 +86,29 @@ import type {
 } from '../types/kodi'
 
 type UnitFilter = 'all' | 'occupied' | 'vacant' | 'arrears'
-type LedgerTab = 'units' | 'expenses'
+type DashboardSection =
+  | 'overview'
+  | 'billing'
+  | 'arrears'
+  | 'utilities'
+  | 'kra'
+  | 'team'
 type KpiTone = 'primary' | 'success' | 'warning' | 'danger' | 'accent'
 
 const pillSpring = { type: 'spring', stiffness: 420, damping: 34 } as const
+
+const dashboardSections: {
+  value: DashboardSection
+  label: string
+  icon: LucideIcon
+}[] = [
+  { value: 'overview', label: 'Overview & Units', icon: LayoutDashboard },
+  { value: 'billing', label: 'Billing & M-Pesa', icon: Wallet },
+  { value: 'arrears', label: 'Arrears & Reminders', icon: Bell },
+  { value: 'utilities', label: 'Utilities & Meters', icon: Gauge },
+  { value: 'kra', label: 'KRA Tax & Reports', icon: Landmark },
+  { value: 'team', label: 'Team & Audit', icon: Users },
+]
 
 function clickableRowProps(onActivate: () => void, label: string) {
   return {
@@ -313,7 +333,13 @@ function KpiCard({
   )
 }
 
-function IncomeExpenseChart({ trends }: { trends: MonthlyTrend[] }) {
+function IncomeExpenseChart({
+  trends,
+  onAction,
+}: {
+  trends: MonthlyTrend[]
+  onAction?: () => void
+}) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const width = 720
   const height = 260
@@ -334,9 +360,25 @@ function IncomeExpenseChart({ trends }: { trends: MonthlyTrend[] }) {
 
   if (trends.length === 0) {
     return (
-      <p className="rounded-md border border-border bg-background p-md text-caption text-text-muted">
-        No monthly trends recorded for this building yet.
-      </p>
+      <div className="flex flex-col gap-sm rounded-md border border-dashed border-border bg-background p-md sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-start gap-sm">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-surface-subtle text-text-muted">
+            <TrendingUp className="size-4" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-label text-text">No monthly trends yet</p>
+            <p className="text-caption text-text-muted">
+              Payments and expenses appear here as soon as they are recorded.
+            </p>
+          </div>
+        </div>
+        {onAction ? (
+          <Button variant="secondary" onClick={onAction} className="shrink-0">
+            <Receipt className="size-4" aria-hidden="true" />
+            Log an expense
+          </Button>
+        ) : null}
+      </div>
     )
   }
 
@@ -466,13 +508,21 @@ function IncomeExpenseChart({ trends }: { trends: MonthlyTrend[] }) {
   )
 }
 
-function ChartCard({ trends }: { trends: MonthlyTrend[] }) {
+function ChartCard({
+  trends,
+  className = 'lg:col-span-8',
+  onLogExpense,
+}: {
+  trends: MonthlyTrend[]
+  className?: string
+  onLogExpense?: () => void
+}) {
   const { activeProperty } = useKodi()
 
   return (
     <motion.div
       variants={fading}
-      className="pulse-box rounded-md border border-border bg-surface shadow-card lg:col-span-8"
+      className={`pulse-box rounded-md border border-border bg-surface shadow-card ${className}`}
     >
       <div className="flex flex-col gap-sm border-b border-border p-lg sm:flex-row sm:items-start sm:justify-between">
         <div>
@@ -487,13 +537,67 @@ function ChartCard({ trends }: { trends: MonthlyTrend[] }) {
         </StatusBadge>
       </div>
       <div className="p-lg">
-        <IncomeExpenseChart trends={trends} />
+        <IncomeExpenseChart trends={trends} onAction={onLogExpense} />
       </div>
     </motion.div>
   )
 }
 
-function KplcAuditCard() {
+function SectionActionCard({
+  icon: Icon,
+  title,
+  description,
+  actionLabel,
+  onAction,
+  tone = 'default',
+}: {
+  icon: LucideIcon
+  title: string
+  description: string
+  actionLabel: string
+  onAction: () => void
+  tone?: 'default' | 'danger'
+}) {
+  const isDanger = tone === 'danger'
+
+  return (
+    <article
+      className={`pulse-box flex h-full flex-col rounded-md border bg-surface p-lg shadow-card ${
+        isDanger ? 'border-danger/30' : 'border-border'
+      }`}
+    >
+      <span
+        className={`flex size-9 items-center justify-center rounded-md ${
+          isDanger ? 'bg-danger/10 text-danger' : 'bg-accent-soft text-accent-text'
+        }`}
+      >
+        <Icon className="size-4" aria-hidden="true" />
+      </span>
+      <h3 className="mt-sm text-label text-text">{title}</h3>
+      <p className="mt-xs flex-1 text-caption text-text-muted">{description}</p>
+      <button
+        type="button"
+        onClick={onAction}
+        className={`focus-ring mt-md inline-flex min-h-11 w-full items-center justify-between gap-xs rounded-sm border px-sm py-sm text-label ${
+          isDanger
+            ? 'border-danger/40 text-danger hover:border-danger hover:bg-danger/10'
+            : 'border-border text-text hover:border-accent/60 hover:bg-surface-subtle'
+        }`}
+      >
+        {actionLabel}
+        <ArrowUpRight className="size-4 shrink-0" aria-hidden="true" />
+      </button>
+    </article>
+  )
+}
+
+function KplcAuditCard({
+  className = 'lg:col-span-4',
+  onLogExpense,
+}: {
+  className?: string
+  onLogExpense?: () => void
+}) {
   const { activeProperty, activePropertyMetrics } = useKodi()
   const directToken = activeProperty.electricityBillingMode === 'direct_token'
   const bulk = activePropertyMetrics.bulkKplcPaid
@@ -525,7 +629,7 @@ function KplcAuditCard() {
   return (
     <motion.div
       variants={fading}
-      className="pulse-box rounded-md border border-border bg-surface shadow-card lg:col-span-4"
+      className={`pulse-box rounded-md border border-border bg-surface shadow-card ${className}`}
     >
       <div className="flex items-center justify-between gap-sm border-b border-border p-lg">
         <div>
@@ -546,7 +650,7 @@ function KplcAuditCard() {
               reconcile for this building.
             </p>
           </div>
-        ) : (
+        ) : bulk > 0 ? (
           <>
             <div className="flex items-end justify-between gap-sm">
               <div>
@@ -596,6 +700,25 @@ function KplcAuditCard() {
               below 100%.
             </p>
           </>
+        ) : (
+          <div className="flex items-start gap-sm rounded-md border border-dashed border-border bg-background p-sm">
+            <Zap className="mt-xs size-4 shrink-0 text-text-muted" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="text-label text-text">No bulk KPLC bill logged</p>
+              <p className="text-caption text-text-muted">
+                Log the KPLC expense to audit recovery against tenant billings.
+              </p>
+            </div>
+            {onLogExpense ? (
+              <button
+                type="button"
+                onClick={onLogExpense}
+                className="focus-ring shrink-0 rounded-sm border border-border px-sm py-xs text-caption text-text hover:border-accent/60 hover:bg-surface-subtle"
+              >
+                Log bill
+              </button>
+            ) : null}
+          </div>
         )}
 
         <div className="mt-lg border-t border-border pt-md">
@@ -603,36 +726,48 @@ function KplcAuditCard() {
             <p className="text-caption uppercase tracking-wide text-text-muted">
               Water & combined utility spread
             </p>
-            <StatusBadge tone={combinedTone}>{combinedRecovery}%</StatusBadge>
+            {bulk > 0 || combined > 0 ? (
+              <StatusBadge tone={combinedTone}>{combinedRecovery}%</StatusBadge>
+            ) : (
+              <StatusBadge tone="neutral">No data</StatusBadge>
+            )}
           </div>
 
-          <div className="mt-md h-2 overflow-hidden rounded-full bg-surface-subtle">
-            <div
-              className={`h-full rounded-full ${combinedBarClass}`}
-              style={{ width: `${Math.min(100, Math.max(0, combinedRecovery))}%` }}
-            />
-          </div>
+          {bulk > 0 || combined > 0 ? (
+            <>
+              <div className="mt-md h-2 overflow-hidden rounded-full bg-surface-subtle">
+                <div
+                  className={`h-full rounded-full ${combinedBarClass}`}
+                  style={{ width: `${Math.min(100, Math.max(0, combinedRecovery))}%` }}
+                />
+              </div>
 
-          <dl className="mt-md space-y-sm">
-            <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
-              <dt className="text-label text-text-muted">Water sub-metered billed</dt>
-              <dd className="text-amount text-text">
-                <AnimatedNumber value={water} prefix="KES " />
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
-              <dt className="text-label text-text-muted">KPLC billed to tenants</dt>
-              <dd className="text-amount text-text">
-                <AnimatedNumber value={tenant} prefix="KES " />
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-sm">
-              <dt className="text-label text-text-muted">Utility expenses logged</dt>
-              <dd className="text-amount text-text">
-                <AnimatedNumber value={bulk} prefix="KES " />
-              </dd>
-            </div>
-          </dl>
+              <dl className="mt-md space-y-sm">
+                <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
+                  <dt className="text-label text-text-muted">Water sub-metered billed</dt>
+                  <dd className="text-amount text-text">
+                    <AnimatedNumber value={water} prefix="KES " />
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-sm border-b border-border pb-sm">
+                  <dt className="text-label text-text-muted">KPLC billed to tenants</dt>
+                  <dd className="text-amount text-text">
+                    <AnimatedNumber value={tenant} prefix="KES " />
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-label text-text-muted">Utility expenses logged</dt>
+                  <dd className="text-amount text-text">
+                    <AnimatedNumber value={bulk} prefix="KES " />
+                  </dd>
+                </div>
+              </dl>
+            </>
+          ) : (
+            <p className="mt-sm text-caption text-text-muted">
+              Utility recoveries appear once a water or KPLC bill is logged.
+            </p>
+          )}
         </div>
       </div>
     </motion.div>
@@ -677,37 +812,20 @@ function ArrearsBreakdownCard({
     kplcBulkLogged > 0
       ? Math.min(100, Math.round((metrics.tenantElecBilled / kplcBulkLogged) * 100))
       : 0
-  const inkStyle: CSSProperties = { color: 'var(--color-text)' }
-  const surplusBadgeStyle: CSSProperties = {
-    borderColor: '#2E6F40',
-    backgroundColor: '#E8F3EC',
-    color: '#2E6F40',
-  }
-  const shortfallBadgeStyle: CSSProperties = {
-    borderColor: '#B83A3A',
-    backgroundColor: '#FBEAEA',
-    color: '#B83A3A',
-  }
-  const neutralBadgeStyle: CSSProperties = {
-    borderColor: '#E7E2DA',
-    backgroundColor: '#EFECE6',
-    color: 'var(--color-text)',
-  }
-
   function varianceBadge(
     variance: number,
     bulk: number,
-  ): { label: string; style: CSSProperties } {
+  ): { label: string; tone: BadgeTone } {
     if (bulk === 0) {
       return {
         label: variance > 0 ? `${formatKes(variance)} billed · no bulk bill` : 'No bulk bill',
-        style: neutralBadgeStyle,
+        tone: 'neutral',
       }
     }
 
     return variance >= 0
-      ? { label: `+${formatKes(variance)} surplus`, style: surplusBadgeStyle }
-      : { label: `${formatKes(Math.abs(variance))} unrecovered`, style: shortfallBadgeStyle }
+      ? { label: `+${formatKes(variance)} surplus`, tone: 'success' }
+      : { label: `${formatKes(Math.abs(variance))} unrecovered`, tone: 'danger' }
   }
 
   const waterBadge = varianceBadge(waterVariance, waterBulkLogged)
@@ -785,50 +903,41 @@ function ArrearsBreakdownCard({
         </div>
 
         <div>
-          <p className="rounded-sm bg-background p-sm text-caption" style={inkStyle}>
+          <p className="rounded-sm bg-background p-sm text-caption text-text">
             Compares sub-metered water and KPLC charges billed to tenants against bulk utility
             bills logged for this building.
           </p>
 
           <div className="mt-md space-y-md">
-            <div
-              className="theme-card rounded-md border p-sm"
-              style={{ borderColor: '#E7E2DA', backgroundColor: '#FFFFFF' }}
-            >
+            <div className="rounded-md border border-border bg-surface p-sm">
               <div className="flex flex-wrap items-center justify-between gap-sm">
-                <p className="text-label" style={inkStyle}>
+                <p className="text-label text-text">
                   Water Recovery
                 </p>
-                <span
-                  className="rounded-full border px-sm py-xs text-caption"
-                  style={waterBadge.style}
-                >
-                  {waterBadge.label}
-                </span>
+                <StatusBadge tone={waterBadge.tone}>{waterBadge.label}</StatusBadge>
               </div>
 
               <dl className="mt-sm space-y-xs">
                 <div className="flex items-center justify-between gap-sm">
-                  <dt className="text-caption" style={inkStyle}>
+                  <dt className="text-caption text-text-muted">
                     Billed to Tenants
                   </dt>
-                  <dd className="text-amount" style={inkStyle}>
+                  <dd className="text-amount text-text">
                     {formatKes(metrics.waterRevenue)}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-sm">
-                  <dt className="text-caption" style={inkStyle}>
+                  <dt className="text-caption text-text-muted">
                     Bulk Water Bill
                   </dt>
-                  <dd className="text-amount" style={inkStyle}>
+                  <dd className="text-amount text-text">
                     {formatKes(waterBulkLogged)}
                   </dd>
                 </div>
               </dl>
 
               <div
-                className="mt-sm h-2 overflow-hidden rounded-full"
-                style={{ backgroundColor: '#E7E2DA' }}
+                className="mt-sm h-2 overflow-hidden rounded-full bg-surface-subtle"
                 role="progressbar"
                 aria-label="Water billed to tenants against bulk water bill"
                 aria-valuemin={0}
@@ -836,50 +945,41 @@ function ArrearsBreakdownCard({
                 aria-valuenow={waterProgress}
               >
                 <div
-                  className="h-full rounded-full"
-                  style={{ width: `${waterProgress}%`, backgroundColor: '#0284C7' }}
+                  className="h-full rounded-full bg-info"
+                  style={{ width: `${waterProgress}%` }}
                 />
               </div>
             </div>
 
-            <div
-              className="theme-card rounded-md border p-sm"
-              style={{ borderColor: '#E7E2DA', backgroundColor: '#FFFFFF' }}
-            >
+            <div className="rounded-md border border-border bg-surface p-sm">
               <div className="flex flex-wrap items-center justify-between gap-sm">
-                <p className="text-label" style={inkStyle}>
+                <p className="text-label text-text">
                   KPLC / Electricity Recovery
                 </p>
-                <span
-                  className="rounded-full border px-sm py-xs text-caption"
-                  style={kplcBadge.style}
-                >
-                  {kplcBadge.label}
-                </span>
+                <StatusBadge tone={kplcBadge.tone}>{kplcBadge.label}</StatusBadge>
               </div>
 
               <dl className="mt-sm space-y-xs">
                 <div className="flex items-center justify-between gap-sm">
-                  <dt className="text-caption" style={inkStyle}>
+                  <dt className="text-caption text-text-muted">
                     Billed to Tenants
                   </dt>
-                  <dd className="text-amount" style={inkStyle}>
+                  <dd className="text-amount text-text">
                     {formatKes(metrics.tenantElecBilled)}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-sm">
-                  <dt className="text-caption" style={inkStyle}>
+                  <dt className="text-caption text-text-muted">
                     Bulk KPLC Bill
                   </dt>
-                  <dd className="text-amount" style={inkStyle}>
+                  <dd className="text-amount text-text">
                     {formatKes(kplcBulkLogged)}
                   </dd>
                 </div>
               </dl>
 
               <div
-                className="mt-sm h-2 overflow-hidden rounded-full"
-                style={{ backgroundColor: '#E7E2DA' }}
+                className="mt-sm h-2 overflow-hidden rounded-full bg-surface-subtle"
                 role="progressbar"
                 aria-label="KPLC billed to tenants against bulk KPLC bill"
                 aria-valuemin={0}
@@ -887,8 +987,8 @@ function ArrearsBreakdownCard({
                 aria-valuenow={kplcProgress}
               >
                 <div
-                  className="h-full rounded-full"
-                  style={{ width: `${kplcProgress}%`, backgroundColor: '#D97706' }}
+                  className="h-full rounded-full bg-warning"
+                  style={{ width: `${kplcProgress}%` }}
                 />
               </div>
             </div>
@@ -3122,7 +3222,7 @@ export function LandlordDashboard() {
     lockToCaretakerMode,
   } = useKodi()
   const [filter, setFilter] = useState<UnitFilter>('all')
-  const [ledgerTab, setLedgerTab] = useState<LedgerTab>('units')
+  const [section, setSection] = useState<DashboardSection>('overview')
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null)
   const [ledgerOpen, setLedgerOpen] = useState(false)
   const [expenseModalOpen, setExpenseModalOpen] = useState(false)
@@ -3145,26 +3245,26 @@ export function LandlordDashboard() {
     unitId: null,
   })
   const [billingCycleOpen, setBillingCycleOpen] = useState(false)
-  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [actionsOpen, setActionsOpen] = useState(false)
   const [statementPrintOpen, setStatementPrintOpen] = useState(false)
-  const exportMenuRef = useRef<HTMLDivElement>(null)
+  const actionsMenuRef = useRef<HTMLDivElement>(null)
 
   const closeStatementPrint = useCallback(() => setStatementPrintOpen(false), [])
 
   useEffect(() => {
-    if (!exportMenuOpen) {
+    if (!actionsOpen) {
       return
     }
 
     function handlePointerDown(event: PointerEvent) {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
-        setExportMenuOpen(false)
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(event.target as Node)) {
+        setActionsOpen(false)
       }
     }
 
     function handleKeyDown(event: globalThis.KeyboardEvent) {
       if (event.key === 'Escape') {
-        setExportMenuOpen(false)
+        setActionsOpen(false)
       }
     }
 
@@ -3175,7 +3275,7 @@ export function LandlordDashboard() {
       document.removeEventListener('pointerdown', handlePointerDown)
       document.removeEventListener('keydown', handleKeyDown)
     }
-  }, [exportMenuOpen])
+  }, [actionsOpen])
 
   const drawerUnitId = selectedUnitId ?? inspectUnitId
 
@@ -3248,7 +3348,7 @@ export function LandlordDashboard() {
   }
 
   function handleExportOwnerCsv() {
-    setExportMenuOpen(false)
+    setActionsOpen(false)
     const generatedAt = new Date()
     const stamp = generatedAt.toISOString().slice(0, 10)
     const rows: string[][] = [
@@ -3305,7 +3405,7 @@ export function LandlordDashboard() {
   }
 
   function handlePrintOwnerStatement() {
-    setExportMenuOpen(false)
+    setActionsOpen(false)
     setStatementPrintOpen(true)
   }
 
@@ -3339,241 +3439,248 @@ export function LandlordDashboard() {
                   {activeWorkspace.location || 'Location not set'}
                 </span>
               </p>
+              <div className="mt-sm flex flex-wrap items-center gap-xs text-caption text-text-muted">
+                <span className="inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs">
+                  <Building2 className="size-3" aria-hidden="true" />
+                  {activeWorkspace.properties.length}{' '}
+                  {activeWorkspace.properties.length === 1 ? 'building' : 'buildings'}
+                </span>
+                <span className="inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs">
+                  <Users className="size-3" aria-hidden="true" />
+                  {activeUnitBillings.length} units in view
+                </span>
+                <span
+                  className={`inline-flex items-center gap-xs rounded-full border px-sm py-xs ${
+                    user
+                      ? 'border-success/30 bg-success/10 text-success'
+                      : 'border-border bg-surface'
+                  }`}
+                >
+                  {user ? (
+                    <Cloud className="size-3" aria-hidden="true" />
+                  ) : (
+                    <CloudOff className="size-3" aria-hidden="true" />
+                  )}
+                  {user
+                    ? isSyncing
+                      ? 'Syncing…'
+                      : 'Live Workspace'
+                    : 'Demo Mode · Sign in to save to cloud'}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-xs rounded-full border px-sm py-xs tabular-nums ${
+                    metrics.totalArrears > 0
+                      ? 'border-danger/30 bg-danger/10 text-danger'
+                      : 'border-success/30 bg-success/10 text-success'
+                  }`}
+                >
+                  <Bell className="size-3" aria-hidden="true" />
+                  {formatKes(metrics.totalArrears)} in arrears
+                </span>
+              </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-sm">
-            <StatusBadge tone="accent">
-              <Building2 className="size-3" aria-hidden="true" />
-              {activeWorkspace.properties.length}{' '}
-              {activeWorkspace.properties.length === 1 ? 'building' : 'buildings'}
-            </StatusBadge>
-            <StatusBadge tone="neutral">
-              <Users className="size-3" aria-hidden="true" />
-              {activeUnitBillings.length} units in view
-            </StatusBadge>
-            <StatusBadge tone={user ? 'success' : 'neutral'}>
-              {user ? (
-                <Cloud className="size-3" aria-hidden="true" />
-              ) : (
-                <CloudOff className="size-3" aria-hidden="true" />
-              )}
-              {user
-                ? isSyncing
-                  ? 'Syncing…'
-                  : 'Cloud sync'
-                : 'Demo Mode · Sign in to save to cloud'}
-            </StatusBadge>
-            <button
-              type="button"
-              onClick={() => {
-                void copyText(caretakerUrl(activeBuildingId)).then(() => {
-                  setLinkCopied(true)
-                  window.setTimeout(() => setLinkCopied(false), 2000)
-                })
-              }}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
-            >
-              {linkCopied ? (
-                <Check className="size-3" aria-hidden="true" />
-              ) : (
-                <Copy className="size-3" aria-hidden="true" />
-              )}
-              {linkCopied ? 'Caretaker Link Copied' : 'Copy Caretaker Link'}
-            </button>
-            <button
-              type="button"
-              onClick={lockToCaretakerMode}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
-            >
-              <Lock className="size-3" aria-hidden="true" />
-              Lock to Caretaker Mode
-            </button>
-            <button
-              type="button"
-              onClick={() => setPinModalOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
-            >
-              <KeyRound className="size-3" aria-hidden="true" />
-              Landlord PIN
-            </button>
-            <button
-              type="button"
-              onClick={() => setResetWorkspaceOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-danger/40 bg-danger/5 px-sm py-xs text-caption text-danger hover:border-danger hover:bg-danger/10"
-            >
-              <ShieldAlert className="size-3" aria-hidden="true" />
-              Reset Workspace Data
-            </button>
-            <button
-              type="button"
-              onClick={() => setBillingCycleOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
-            >
-              <CalendarDays className="size-3" aria-hidden="true" />
-              Close Month & Roll Over
-            </button>
-            <button
-              type="button"
+          <div className="flex flex-wrap items-center gap-sm lg:justify-end">
+            <Button
               onClick={() => setSmsReconcilerOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+              className="min-h-11"
             >
-              <MessageSquare className="size-3" aria-hidden="true" />
-              Paste M-Pesa / Bank SMS
-            </button>
-            <button
-              type="button"
-              onClick={() => setRemindersOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
+              <MessageSquare className="size-4" aria-hidden="true" />
+              Record Payment / SMS
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => setSetupWizardOpen(true)}
+              className="min-h-11"
             >
-              <Bell className="size-3" aria-hidden="true" />
-              Send Reminders
-            </button>
-            <button
-              type="button"
-              onClick={() => setKraTaxOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-success/40 bg-success/5 px-sm py-xs text-caption text-success hover:border-success hover:bg-success/10"
-            >
-              <Landmark className="size-3" aria-hidden="true" />
-              KRA Tax & Levy
-            </button>
-            <button
-              type="button"
-              onClick={() => setRepairsOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-warning/40 bg-warning/5 px-sm py-xs text-caption text-warning hover:border-warning hover:bg-warning/10"
-            >
-              <Wrench className="size-3" aria-hidden="true" />
-              Open Repairs
-              <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-warning px-xs text-caption text-accent-text dark:text-primary-contrast">
-                {activeRepairCount}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRapidMeterOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
-            >
-              <Gauge className="size-3" aria-hidden="true" />
-              Rapid Meter Sheet
-            </button>
-            <button
-              type="button"
-              onClick={() => setCaretakerTeamOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
-            >
-              <Users className="size-3" aria-hidden="true" />
-              Caretaker Team
-            </button>
-            <button
-              type="button"
-              onClick={() => setAuditOpen(true)}
-              className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:text-accent-text"
-            >
-              <ScrollText className="size-3" aria-hidden="true" />
-              Audit Log
-            </button>
-            <div ref={exportMenuRef} className="relative shrink-0">
+              <Plus className="size-4" aria-hidden="true" />
+              Add Property
+            </Button>
+            <div ref={actionsMenuRef} className="relative">
               <button
                 type="button"
                 aria-haspopup="menu"
-                aria-expanded={exportMenuOpen}
-                onClick={() => setExportMenuOpen((open) => !open)}
-                className="focus-ring inline-flex items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-sm py-xs text-caption text-accent-text hover:border-accent hover:bg-accent-soft/70"
+                aria-expanded={actionsOpen}
+                onClick={() => setActionsOpen((open) => !open)}
+                className="focus-ring inline-flex min-h-11 items-center gap-xs rounded-md border border-border bg-surface px-md py-sm text-label text-text hover:border-accent/60 hover:bg-surface-subtle"
               >
-                <Download className="size-3" aria-hidden="true" />
-                Export Owner Report
-                <ChevronDown className="size-3" aria-hidden="true" />
+                Actions
+                <ChevronDown
+                  className={`size-4 transition-transform duration-150 ${
+                    actionsOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
               </button>
 
               <AnimatePresence>
-                {exportMenuOpen ? (
+                {actionsOpen ? (
                   <motion.div
-                    key="owner-report-menu"
+                    key="dashboard-actions"
                     role="menu"
-                    aria-label="Export owner report"
+                    aria-label="Dashboard actions"
                     initial={{ opacity: 0, y: -6, scale: 0.97 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: -6, scale: 0.97 }}
                     transition={{ duration: 0.16, ease: 'easeOut' }}
-                    className="absolute right-0 top-full z-30 mt-sm w-64 origin-top-right overflow-hidden rounded-md border border-border bg-surface p-xs text-text shadow-elevated"
+                    className="fixed left-sm right-sm top-[calc(var(--nav-height)+var(--space-sm))] z-50 max-h-[70vh] origin-top-right overflow-y-auto rounded-md border border-border bg-surface p-xs text-text shadow-elevated sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-sm sm:w-72"
                   >
                     <p className="px-sm py-xs text-caption uppercase tracking-wide text-text-muted">
-                      {activeProperty.name} · owner report
+                      Operations
                     </p>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setExportMenuOpen(false)
+                    <ActionMenuItem
+                      icon={Gauge}
+                      label="Rapid Meter Sheet"
+                      hint="Capture water and KPLC readings in bulk"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        setRapidMeterOpen(true)
+                      }}
+                    />
+                    <ActionMenuItem
+                      icon={CalendarDays}
+                      label="Close Month & Roll Over"
+                      hint="Roll balances into the next billing period"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        setBillingCycleOpen(true)
+                      }}
+                    />
+                    <ActionMenuItem
+                      icon={Wrench}
+                      label="Open Repairs"
+                      hint={`${activeRepairCount} open ${
+                        activeRepairCount === 1 ? 'ticket' : 'tickets'
+                      }`}
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        setRepairsOpen(true)
+                      }}
+                    />
+                    <ActionMenuItem
+                      icon={Bell}
+                      label="Send Reminders"
+                      hint="Staged WhatsApp or copy reminders"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        setRemindersOpen(true)
+                      }}
+                    />
+
+                    <p className="mt-xs border-t border-border px-sm py-xs pt-sm text-caption uppercase tracking-wide text-text-muted">
+                      Reports & building
+                    </p>
+                    <ActionMenuItem
+                      icon={Landmark}
+                      label="KRA Tax & Levy"
+                      hint="7.5% MRI and 1.5% Housing Levy"
+                      onSelect={() => {
+                        setActionsOpen(false)
                         setKraTaxOpen(true)
                       }}
-                      className="focus-ring flex w-full items-start gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle"
-                    >
-                      <Landmark
-                        className="mt-xs size-4 shrink-0 text-success"
-                        aria-hidden="true"
+                    />
+                    <ActionMenuItem
+                      icon={Download}
+                      label="Download Owner CSV"
+                      hint="Unit-by-unit breakdown plus payout summary"
+                      onSelect={handleExportOwnerCsv}
+                    />
+                    <ActionMenuItem
+                      icon={Printer}
+                      label="Print Owner Statement"
+                      hint="Clean statement ready to share"
+                      onSelect={handlePrintOwnerStatement}
+                    />
+                    {activeProperty.id ? (
+                      <ActionMenuItem
+                        icon={Pencil}
+                        label="Building Settings"
+                        hint={`Rates, charges and details for ${activeProperty.name}`}
+                        onSelect={() => {
+                          setActionsOpen(false)
+                          setEditBuildingOpen(true)
+                        }}
                       />
-                      <span className="min-w-0">
-                        <span className="block text-label text-text">
-                          KRA Tax & Levy Schedule
-                        </span>
-                        <span className="block text-caption font-normal text-text-muted">
-                          7.5% MRI, 1.5% Housing Levy, CSV & PDF
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handleExportOwnerCsv}
-                      className="focus-ring flex w-full items-start gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle"
-                    >
-                      <Download
-                        className="mt-xs size-4 shrink-0 text-accent"
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0">
-                        <span className="block text-label text-text">Download CSV</span>
-                        <span className="block text-caption font-normal text-text-muted">
-                          Unit-by-unit breakdown plus payout summary
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handlePrintOwnerStatement}
-                      className="focus-ring flex w-full items-start gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle"
-                    >
-                      <Printer
-                        className="mt-xs size-4 shrink-0 text-accent"
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0">
-                        <span className="block text-label text-text">
-                          Print / Save PDF Statement
-                        </span>
-                        <span className="block text-caption font-normal text-text-muted">
-                          Clean owner statement ready to share
-                        </span>
-                      </span>
-                    </button>
+                    ) : null}
+
+                    <p className="mt-xs border-t border-border px-sm py-xs pt-sm text-caption uppercase tracking-wide text-text-muted">
+                      Team & access
+                    </p>
+                    <ActionMenuItem
+                      icon={Users}
+                      label="Caretaker Team"
+                      hint="Staff list and PIN resets"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        setCaretakerTeamOpen(true)
+                      }}
+                    />
+                    <ActionMenuItem
+                      icon={ScrollText}
+                      label="Audit Log"
+                      hint="Every owner and caretaker action"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        setAuditOpen(true)
+                      }}
+                    />
+                    <ActionMenuItem
+                      icon={KeyRound}
+                      label="Landlord PIN"
+                      hint="4-digit unlock code for caretakers"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        setPinModalOpen(true)
+                      }}
+                    />
+                    <ActionMenuItem
+                      icon={linkCopied ? Check : Copy}
+                      label={linkCopied ? 'Caretaker Link Copied' : 'Copy Caretaker Link'}
+                      hint="Share field access for this building"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        void copyText(caretakerUrl(activeBuildingId)).then(() => {
+                          setLinkCopied(true)
+                          window.setTimeout(() => setLinkCopied(false), 2000)
+                        })
+                      }}
+                    />
+                    <ActionMenuItem
+                      icon={Lock}
+                      label="Lock to Caretaker Mode"
+                      hint="Hand the device over in field mode"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        lockToCaretakerMode()
+                      }}
+                    />
+
+                    <p className="mt-xs border-t border-border px-sm py-xs pt-sm text-caption uppercase tracking-wide text-text-muted">
+                      Danger zone
+                    </p>
+                    <ActionMenuItem
+                      icon={ShieldAlert}
+                      label="Reset Workspace Data"
+                      hint="Clears units, payments and expenses"
+                      tone="danger"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        setResetWorkspaceOpen(true)
+                      }}
+                    />
                   </motion.div>
                 ) : null}
               </AnimatePresence>
             </div>
-            <Pulse>
-              <StatusBadge tone={metrics.totalArrears > 0 ? 'danger' : 'success'}>
-                <Swing>
-                  <Bell className="size-3" aria-hidden="true" />
-                </Swing>
-                {formatKes(metrics.totalArrears)} in arrears
-              </StatusBadge>
-            </Pulse>
           </div>
         </div>
 
-        <div className="mt-lg flex gap-xs overflow-x-auto pb-xs" role="tablist" aria-label="Buildings">
+        <div
+          className="no-scrollbar mt-lg flex gap-xs overflow-x-auto pb-xs"
+          role="tablist"
+          aria-label="Buildings"
+        >
           {activeWorkspace.properties.map((property) => {
             const isActive = property.id === activeProperty.id
             return (
@@ -3610,46 +3717,7 @@ export function LandlordDashboard() {
               </button>
             )
           })}
-          <button
-            type="button"
-            onClick={() => setSetupWizardOpen(true)}
-            className="focus-ring inline-flex shrink-0 items-center gap-xs self-stretch rounded-full border border-dashed border-accent/60 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            Add Property
-          </button>
-          {activeProperty.id ? (
-            <button
-              type="button"
-              onClick={() => setEditBuildingOpen(true)}
-              className="focus-ring inline-flex shrink-0 items-center gap-xs self-stretch rounded-full border border-border bg-surface px-md py-sm text-label text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text"
-            >
-              <Pencil className="size-4" aria-hidden="true" />
-              Building Settings
-            </button>
-          ) : null}
         </div>
-
-        {activeProperty.id ? (
-          <div className="mt-sm flex flex-wrap items-center gap-md rounded-md border border-border bg-surface px-md py-sm font-mono text-caption tabular-nums text-text-muted">
-            <span className="inline-flex items-center gap-xs">
-              <Droplets className="size-3.5 text-accent" aria-hidden="true" />
-              Water {formatKes(activeProperty.waterRatePerCubicMeter)}/m³
-            </span>
-            <span className="inline-flex items-center gap-xs">
-              <Zap className="size-3.5 text-warning" aria-hidden="true" />
-              {electricityRuleLabel(
-                activeProperty.electricityBillingMode,
-                activeProperty.electricityRatePerKwh,
-                activeProperty.fixedElectricityFee,
-              )}
-            </span>
-            <span className="inline-flex items-center gap-xs">
-              <Receipt className="size-3.5 text-text-muted" aria-hidden="true" />
-              Garbage {formatKes(activeProperty.garbageFeeMonthly)}/month
-            </span>
-          </div>
-        ) : null}
 
         {syncError ? (
           <p
@@ -3679,6 +3747,55 @@ export function LandlordDashboard() {
           </Button>
         </section>
       ) : (
+        <>
+      <nav aria-label="Dashboard sections" className="mt-lg border-b border-border">
+        <div
+          role="tablist"
+          aria-label="Dashboard sections"
+          className="no-scrollbar -mb-px flex gap-xs overflow-x-auto"
+        >
+          {dashboardSections.map((option) => {
+            const Icon = option.icon
+            const isActive = section === option.value
+
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setSection(option.value)}
+                className={`focus-ring relative inline-flex min-h-11 shrink-0 items-center gap-xs rounded-t-md px-md py-sm text-label transition-colors ${
+                  isActive
+                    ? 'text-text'
+                    : 'text-text-muted hover:bg-surface-subtle hover:text-text'
+                }`}
+              >
+                <Icon className="size-4" aria-hidden="true" />
+                {option.label}
+                {isActive ? (
+                  <motion.span
+                    layoutId="dashboard-section-underline"
+                    transition={pillSpring}
+                    aria-hidden="true"
+                    className="absolute inset-x-sm bottom-0 h-0.5 rounded-full bg-accent"
+                  />
+                ) : null}
+              </button>
+            )
+          })}
+        </div>
+      </nav>
+
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={section}
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -8 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+        >
+      {section === 'overview' ? (
         <>
       <section
         aria-label="Key performance indicators"
@@ -3747,84 +3864,214 @@ export function LandlordDashboard() {
         />
       </section>
 
-      <motion.section
-        variants={fadingStagger}
-        initial="hidden"
-        whileInView="show"
-        viewport={{ once: true, amount: 0.2 }}
+      <section
+        aria-label="Live ledger charts"
         className="mt-lg grid gap-md lg:grid-cols-12"
       >
-        <ChartCard trends={liveTrends} />
-        <KplcAuditCard />
-      </motion.section>
+        <ChartCard
+          trends={liveTrends}
+          className="lg:col-span-12"
+          onLogExpense={() => setExpenseModalOpen(true)}
+        />
+      </section>
+        </>
+      ) : null}
 
-      <ArrearsBreakdownCard onInspectUnit={setSelectedUnitId} />
+      {section === 'arrears' ? (
+        <div className="mt-lg space-y-lg">
+          <ArrearsBreakdownCard onInspectUnit={setSelectedUnitId} />
+          <div className="grid gap-md md:grid-cols-2">
+            <SectionActionCard
+              icon={Bell}
+              title="Send payment reminders"
+              description="Work the staged reminder ladder: copy a message or open WhatsApp for each tenant."
+              actionLabel="Open reminder ladder"
+              onAction={() => setRemindersOpen(true)}
+            />
+            <article className="pulse-box flex h-full flex-col rounded-md border border-border bg-surface p-lg shadow-card">
+              <span className="flex size-9 items-center justify-center rounded-md bg-danger/10 text-danger">
+                <Clock className="size-4" aria-hidden="true" />
+              </span>
+              <h3 className="mt-sm text-label text-text">Outstanding snapshot</h3>
+              <dl className="mt-sm space-y-xs text-label">
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-text-muted">Prior arrears</dt>
+                  <dd className="text-amount text-warning">{formatKes(priorArrears)}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-sm">
+                  <dt className="text-text-muted">Current month unpaid</dt>
+                  <dd className="text-amount text-danger">{formatKes(currentMonthUnpaid)}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-sm border-t border-border pt-xs">
+                  <dt className="text-text-muted">Total outstanding</dt>
+                  <dd className="text-amount text-text">{formatKes(metrics.totalArrears)}</dd>
+                </div>
+              </dl>
+            </article>
+          </div>
+        </div>
+      ) : null}
 
-      <ComplianceAlertStrip
-        onOpenKra={() => setKraTaxOpen(true)}
-        onOpenRepairs={() => setRepairsOpen(true)}
-        onReviewKyc={() => setFilter('occupied')}
-      />
+      {section === 'kra' ? (
+        <div className="mt-lg space-y-lg">
+          <ComplianceAlertStrip
+            onOpenKra={() => setKraTaxOpen(true)}
+            onOpenRepairs={() => setRepairsOpen(true)}
+            onReviewKyc={() => {
+              setFilter('occupied')
+              setSection('overview')
+            }}
+          />
+          <div className="grid gap-md md:grid-cols-3">
+            <SectionActionCard
+              icon={Landmark}
+              title="KRA Tax & Levy Center"
+              description="7.5% MRI and 1.5% Housing Levy schedules with CSV and PDF exports."
+              actionLabel="Open KRA center"
+              onAction={() => setKraTaxOpen(true)}
+            />
+            <SectionActionCard
+              icon={Download}
+              title="Owner payout CSV"
+              description="Unit-by-unit breakdown plus a payout summary for the active building."
+              actionLabel="Download CSV"
+              onAction={handleExportOwnerCsv}
+            />
+            <SectionActionCard
+              icon={Printer}
+              title="Owner statement"
+              description="A clean printable statement ready to share with the owner."
+              actionLabel="Print statement"
+              onAction={handlePrintOwnerStatement}
+            />
+          </div>
+        </div>
+      ) : null}
 
+      {section === 'utilities' ? (
+        <div className="mt-lg space-y-lg">
+          {activeProperty.id ? (
+            <div className="flex flex-wrap items-center gap-md rounded-md border border-border bg-surface px-md py-sm font-mono text-caption tabular-nums text-text-muted shadow-card">
+              <span className="inline-flex items-center gap-xs">
+                <Droplets className="size-3.5 text-accent" aria-hidden="true" />
+                Water {formatKes(activeProperty.waterRatePerCubicMeter)}/m³
+              </span>
+              <span className="inline-flex items-center gap-xs">
+                <Zap className="size-3.5 text-warning" aria-hidden="true" />
+                {electricityRuleLabel(
+                  activeProperty.electricityBillingMode,
+                  activeProperty.electricityRatePerKwh,
+                  activeProperty.fixedElectricityFee,
+                )}
+              </span>
+              <span className="inline-flex items-center gap-xs">
+                <Receipt className="size-3.5 text-text-muted" aria-hidden="true" />
+                Garbage {formatKes(activeProperty.garbageFeeMonthly)}/month
+              </span>
+            </div>
+          ) : null}
+          <div className="grid gap-md lg:grid-cols-12">
+            <KplcAuditCard
+              className="lg:col-span-8"
+              onLogExpense={() => setExpenseModalOpen(true)}
+            />
+            <div className="lg:col-span-4">
+              <SectionActionCard
+                icon={Gauge}
+                title="Rapid meter sheet"
+                description="Capture water and KPLC readings floor by floor with high-usage flags."
+                actionLabel="Open meter sheet"
+                onAction={() => setRapidMeterOpen(true)}
+              />
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {section === 'team' ? (
+        <div className="mt-lg grid gap-md md:grid-cols-2 xl:grid-cols-3">
+          <SectionActionCard
+            icon={Users}
+            title="Caretaker team"
+            description="Add staff, reset PINs, and review who has field access."
+            actionLabel="Manage team"
+            onAction={() => setCaretakerTeamOpen(true)}
+          />
+          <SectionActionCard
+            icon={ScrollText}
+            title="Audit log"
+            description="Every owner and caretaker action across this building."
+            actionLabel="Open audit log"
+            onAction={() => setAuditOpen(true)}
+          />
+          <SectionActionCard
+            icon={KeyRound}
+            title="Landlord PIN"
+            description="The 4-digit code that unlocks the dashboard from field mode."
+            actionLabel="Set PIN"
+            onAction={() => setPinModalOpen(true)}
+          />
+          <SectionActionCard
+            icon={linkCopied ? Check : Copy}
+            title="Caretaker link"
+            description="Share a direct field-access link for the active building."
+            actionLabel={linkCopied ? 'Link copied' : 'Copy link'}
+            onAction={() => {
+              void copyText(caretakerUrl(activeBuildingId)).then(() => {
+                setLinkCopied(true)
+                window.setTimeout(() => setLinkCopied(false), 2000)
+              })
+            }}
+          />
+          <SectionActionCard
+            icon={Lock}
+            title="Caretaker mode"
+            description="Lock this device to field mode for a handover."
+            actionLabel="Lock device"
+            onAction={lockToCaretakerMode}
+          />
+          <SectionActionCard
+            icon={ShieldAlert}
+            title="Reset workspace data"
+            description="Clear units, payments, and expenses for this workspace. This cannot be undone."
+            actionLabel="Reset data"
+            tone="danger"
+            onAction={() => setResetWorkspaceOpen(true)}
+          />
+        </div>
+      ) : null}
+
+      {section === 'billing' ? (
+        <div className="mt-lg grid gap-md md:grid-cols-3">
+          <SectionActionCard
+            icon={MessageSquare}
+            title="Record payments"
+            description="Paste an M-Pesa or bank SMS and reconcile it against units."
+            actionLabel="Record Payment / SMS"
+            onAction={() => setSmsReconcilerOpen(true)}
+          />
+          <SectionActionCard
+            icon={ScrollText}
+            title="Portfolio ledger"
+            description="Every payment and expense in one searchable ledger."
+            actionLabel="Inspect full ledger"
+            onAction={() => setLedgerOpen(true)}
+          />
+          <SectionActionCard
+            icon={CalendarDays}
+            title="Close the month"
+            description="Roll balances forward and start the next billing period."
+            actionLabel="Close month & roll over"
+            onAction={() => setBillingCycleOpen(true)}
+          />
+        </div>
+      ) : null}
+
+      {section === 'overview' || section === 'billing' ? (
       <motion.section
-        variants={fading}
-        initial="hidden"
-        whileInView="show"
-        viewport={{ once: true, amount: 0.2 }}
         className="pulse-box mt-lg rounded-lg border border-border bg-surface shadow-card"
       >
-        <div className="flex flex-wrap items-center gap-xs border-b border-border p-md">
-          <button
-            type="button"
-            aria-selected={ledgerTab === 'units'}
-            onClick={() => setLedgerTab('units')}
-            className={`focus-ring relative shrink-0 rounded-full px-md py-sm text-label ${
-              ledgerTab === 'units'
-                ? 'text-primary-contrast'
-                : 'text-text-muted hover:bg-surface-subtle hover:text-text'
-            }`}
-          >
-            {ledgerTab === 'units' ? (
-              <motion.span
-                layoutId="ledger-subtab-pill"
-                transition={pillSpring}
-                aria-hidden="true"
-                className="absolute inset-0 rounded-full bg-primary"
-              />
-            ) : null}
-            <span className="relative z-10">Units & Billing</span>
-          </button>
-          <button
-            type="button"
-            aria-selected={ledgerTab === 'expenses'}
-            onClick={() => setLedgerTab('expenses')}
-            className={`focus-ring relative shrink-0 rounded-full px-md py-sm text-label ${
-              ledgerTab === 'expenses'
-                ? 'text-primary-contrast'
-                : 'text-text-muted hover:bg-surface-subtle hover:text-text'
-            }`}
-          >
-            {ledgerTab === 'expenses' ? (
-              <motion.span
-                layoutId="ledger-subtab-pill"
-                transition={pillSpring}
-                aria-hidden="true"
-                className="absolute inset-0 rounded-full bg-primary"
-              />
-            ) : null}
-            <span className="relative z-10">Expense Ledger</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setLedgerOpen(true)}
-            className="focus-ring ml-auto inline-flex shrink-0 items-center gap-xs rounded-full border border-accent/50 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
-          >
-            <ScrollText className="size-4" aria-hidden="true" />
-            Inspect Full Ledger
-          </button>
-        </div>
-
-        {ledgerTab === 'units' ? (
+        {section === 'overview' ? (
           <div>
             <div className="flex flex-col gap-md border-b border-border p-lg md:flex-row md:items-center md:justify-between">
               <div>
@@ -3879,6 +4126,14 @@ export function LandlordDashboard() {
                 >
                   <Layers className="size-4" aria-hidden="true" />
                   Bulk Add Units
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => setLedgerOpen(true)}
+                  className="shrink-0"
+                >
+                  <ScrollText className="size-4" aria-hidden="true" />
+                  Full Ledger
                 </Button>
               </div>
             </div>
@@ -4135,6 +4390,9 @@ export function LandlordDashboard() {
           </div>
         )}
       </motion.section>
+      ) : null}
+        </motion.div>
+      </AnimatePresence>
 
       <div className="mt-lg flex flex-wrap items-center justify-between gap-sm text-caption text-text-muted">
         <span className="inline-flex items-center gap-xs">
