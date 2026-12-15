@@ -320,6 +320,7 @@ export interface CreateWorkspaceInput {
 
 export interface AddPropertyInput {
   name: string
+  ownerName?: string
   location?: string
   waterRatePerCubicMeter: number
   electricityRatePerKwh: number | null

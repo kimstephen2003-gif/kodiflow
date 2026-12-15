@@ -55,6 +55,7 @@ export function Navbar() {
     activeRole,
     setActiveRole,
     activeWorkspace,
+    ownerDisplayName,
     selectWorkspace,
     theme,
     toggleTheme,
@@ -186,15 +187,15 @@ export function Navbar() {
               type="button"
               aria-haspopup="menu"
               aria-expanded={ownerMenuOpen}
-              aria-label={`Owner workspace: ${activeWorkspace.name}, ${buildingLabel(activeWorkspace.properties.length)}`}
+              aria-label={`Owner workspace: ${ownerDisplayName}, ${buildingLabel(activeWorkspace.properties.length)}`}
               onClick={() => setOwnerMenuOpen((open) => !open)}
               className="focus-ring flex h-10 max-w-[180px] shrink-0 items-center gap-2 whitespace-nowrap rounded-md border border-border bg-surface px-sm text-left text-text hover:border-accent/50 hover:bg-surface-subtle"
             >
               <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-primary text-caption text-primary-contrast">
-                {getInitials(activeWorkspace.name)}
+                {getInitials(ownerDisplayName)}
               </span>
               <span className="hidden min-w-0 truncate text-label lg:block">
-                {activeWorkspace.name}
+                {ownerDisplayName}
               </span>
               <ChevronDown className="hidden size-4 shrink-0 text-text-muted md:block" aria-hidden="true" />
             </button>

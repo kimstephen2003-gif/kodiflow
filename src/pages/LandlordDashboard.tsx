@@ -3103,6 +3103,7 @@ function RepairsDrawer({ onClose }: { onClose: () => void }) {
 export function LandlordDashboard() {
   const {
     activeWorkspace,
+    ownerDisplayName,
     activeProperty,
     activePropertyMetrics,
     activeUnitBillings,
@@ -3138,7 +3139,6 @@ export function LandlordDashboard() {
   const [rapidMeterOpen, setRapidMeterOpen] = useState(false)
   const [auditOpen, setAuditOpen] = useState(false)
   const [caretakerTeamOpen, setCaretakerTeamOpen] = useState(false)
-  const wizardAutoOpenedRef = useRef(false)
   const [linkCopied, setLinkCopied] = useState(false)
   const [unitModal, setUnitModal] = useState<{ open: boolean; unitId: string | null }>({
     open: false,
@@ -3150,20 +3150,6 @@ export function LandlordDashboard() {
   const exportMenuRef = useRef<HTMLDivElement>(null)
 
   const closeStatementPrint = useCallback(() => setStatementPrintOpen(false), [])
-
-  useEffect(() => {
-    const isEmpty = activeWorkspace.properties.length === 0
-
-    if (!isEmpty) {
-      wizardAutoOpenedRef.current = false
-      return
-    }
-
-    if (user && !wizardAutoOpenedRef.current) {
-      wizardAutoOpenedRef.current = true
-      setSetupWizardOpen(true)
-    }
-  }, [activeWorkspace.properties.length, user])
 
   useEffect(() => {
     if (!exportMenuOpen) {
@@ -3336,18 +3322,21 @@ export function LandlordDashboard() {
         <div className="flex flex-col gap-lg lg:flex-row lg:items-start lg:justify-between">
           <div className="flex items-start gap-md">
             <span className="hidden size-12 shrink-0 items-center justify-center rounded-md bg-primary text-section text-primary-contrast shadow-card sm:flex">
-              {getInitials(activeWorkspace.portfolioName)}
+              {getInitials(ownerDisplayName)}
             </span>
             <div className="min-w-0">
               <p className="text-caption uppercase tracking-wide text-primary">
                 Landlord command dashboard
               </p>
-              <h1 className="mt-sm text-title text-primary">{activeWorkspace.portfolioName}</h1>
+              <h1 className="mt-sm text-title text-primary">{ownerDisplayName}</h1>
               <p className="mt-xs flex flex-wrap items-center gap-sm text-body text-text-muted">
-                <span>{activeWorkspace.ownerName}</span>
+                {activeWorkspace.portfolioName &&
+                activeWorkspace.portfolioName !== ownerDisplayName ? (
+                  <span>{activeWorkspace.portfolioName}</span>
+                ) : null}
                 <span className="inline-flex items-center gap-xs">
                   <MapPin className="size-3.5" aria-hidden="true" />
-                  {activeWorkspace.location}
+                  {activeWorkspace.location || 'Location not set'}
                 </span>
               </p>
             </div>
@@ -3641,24 +3630,26 @@ export function LandlordDashboard() {
           ) : null}
         </div>
 
-        <div className="mt-sm flex flex-wrap items-center gap-md rounded-md border border-border bg-surface px-md py-sm font-mono text-caption tabular-nums text-text-muted">
-          <span className="inline-flex items-center gap-xs">
-            <Droplets className="size-3.5 text-accent" aria-hidden="true" />
-            Water {formatKes(activeProperty.waterRatePerCubicMeter)}/m³
-          </span>
-          <span className="inline-flex items-center gap-xs">
-            <Zap className="size-3.5 text-warning" aria-hidden="true" />
-            {electricityRuleLabel(
-              activeProperty.electricityBillingMode,
-              activeProperty.electricityRatePerKwh,
-              activeProperty.fixedElectricityFee,
-            )}
-          </span>
-          <span className="inline-flex items-center gap-xs">
-            <Receipt className="size-3.5 text-text-muted" aria-hidden="true" />
-            Garbage {formatKes(activeProperty.garbageFeeMonthly)}/month
-          </span>
-        </div>
+        {activeProperty.id ? (
+          <div className="mt-sm flex flex-wrap items-center gap-md rounded-md border border-border bg-surface px-md py-sm font-mono text-caption tabular-nums text-text-muted">
+            <span className="inline-flex items-center gap-xs">
+              <Droplets className="size-3.5 text-accent" aria-hidden="true" />
+              Water {formatKes(activeProperty.waterRatePerCubicMeter)}/m³
+            </span>
+            <span className="inline-flex items-center gap-xs">
+              <Zap className="size-3.5 text-warning" aria-hidden="true" />
+              {electricityRuleLabel(
+                activeProperty.electricityBillingMode,
+                activeProperty.electricityRatePerKwh,
+                activeProperty.fixedElectricityFee,
+              )}
+            </span>
+            <span className="inline-flex items-center gap-xs">
+              <Receipt className="size-3.5 text-text-muted" aria-hidden="true" />
+              Garbage {formatKes(activeProperty.garbageFeeMonthly)}/month
+            </span>
+          </div>
+        ) : null}
 
         {syncError ? (
           <p
@@ -3670,6 +3661,25 @@ export function LandlordDashboard() {
         ) : null}
       </header>
 
+      {activeWorkspace.properties.length === 0 ? (
+        <section
+          aria-label="Welcome to your workspace"
+          className="mt-lg rounded-lg border border-dashed border-accent/50 bg-accent-soft p-xl text-center"
+        >
+          <span className="mx-auto flex size-14 items-center justify-center rounded-full bg-primary text-title text-primary-contrast shadow-card">
+            {getInitials(ownerDisplayName)}
+          </span>
+          <h2 className="mt-md text-title text-primary">Welcome, {ownerDisplayName}</h2>
+          <p className="mx-auto mt-sm max-w-copy text-body text-text-muted">
+            Register your first property to start tracking units, rent, and KRA tax.
+          </p>
+          <Button onClick={() => setSetupWizardOpen(true)} className="mt-lg">
+            <Plus className="size-4" aria-hidden="true" />
+            Add Your First Property
+          </Button>
+        </section>
+      ) : (
+        <>
       <section
         aria-label="Key performance indicators"
         className="mt-lg grid gap-md sm:grid-cols-2 xl:grid-cols-4"
@@ -4139,6 +4149,8 @@ export function LandlordDashboard() {
           Select a building tab to switch the full ledger.
         </span>
       </div>
+        </>
+      )}
 
       <InvoiceDrawer unitId={drawerUnitId} onClose={closeInvoiceDrawer} />
       <AnimatePresence>

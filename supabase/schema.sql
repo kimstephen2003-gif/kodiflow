@@ -97,6 +97,10 @@ alter table public.units add column if not exists floor integer;
 alter table public.units add column if not exists arrears numeric not null default 0;
 alter table public.properties add column if not exists billing_cycle_started_at timestamptz;
 
+-- Owner branding for multi-owner workspaces.
+alter table public.properties add column if not exists owner_id uuid;
+alter table public.properties add column if not exists owner_name text;
+
 alter table public.owner_accounts enable row level security;
 alter table public.properties enable row level security;
 alter table public.units enable row level security;

@@ -16,8 +16,8 @@ function App() {
   const {
     activePage,
     activeRole,
-    activeWorkspace,
     activeProperty,
+    ownerDisplayName,
     caretakerLocked,
     payments,
     workspaces,
@@ -60,8 +60,8 @@ function App() {
       ? 'Tenant Portal — KodiFlow'
       : effectivePage === 'showcase'
         ? 'KodiFlow — Apartment & Hostel Management'
-        : `${activeWorkspace.portfolioName} — KodiFlow`
-  }, [effectivePage, activeWorkspace.portfolioName, tenantPortal])
+        : `${ownerDisplayName} — KodiFlow`
+  }, [effectivePage, ownerDisplayName, tenantPortal])
 
   if (
     receiptUnitId &&

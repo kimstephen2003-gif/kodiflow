@@ -46,13 +46,22 @@ function createChargeId(): string {
 }
 
 export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps) {
-  const { addProperty, updateProperty, activeWorkspace, workspaces } = useKodi()
+  const { addProperty, updateProperty, activeWorkspace, ownerDisplayName, workspaces } =
+    useKodi()
   const existing = propertyId
     ? workspaces
         .flatMap((workspace) => workspace.properties)
         .find((property) => property.id === propertyId)
     : undefined
+  const existingWorkspace = existing
+    ? workspaces.find((workspace) =>
+        workspace.properties.some((property) => property.id === existing.id),
+      )
+    : undefined
   const isEdit = Boolean(existing)
+  const [ownerName, setOwnerName] = useState(
+    existingWorkspace?.ownerName || ownerDisplayName,
+  )
   const [name, setName] = useState(existing?.name ?? '')
   const [location, setLocation] = useState(existing?.location ?? activeWorkspace.location)
   const [plotOrBuildingNo, setPlotOrBuildingNo] = useState(existing?.plotOrBuildingNo ?? '')
@@ -172,6 +181,7 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
 
     const payload = {
       name,
+      ...(isEdit ? { ownerName: ownerName.trim() } : {}),
       location,
       waterRatePerCubicMeter: water ?? 0,
       electricityRatePerKwh: electricity,
@@ -254,6 +264,27 @@ export function AddPropertyModal({ propertyId, onClose }: AddPropertyModalProps)
         </div>
 
         <form onSubmit={handleSubmit} noValidate className="mt-md space-y-md">
+          {isEdit ? (
+            <div>
+              <label htmlFor="owner-name" className="text-caption text-text-muted">
+                Owner / Company Name
+              </label>
+              <input
+                id="owner-name"
+                value={ownerName}
+                onChange={(event) => {
+                  setOwnerName(event.target.value)
+                  setErrors((current) => ({ ...current, form: undefined }))
+                }}
+                placeholder="e.g. Murera Builders"
+                className={`${inputBase} ${inputOk}`}
+              />
+              <p className="mt-xs text-caption text-text-muted">
+                Brands your dashboard heading, portfolio badge, and owner statements.
+              </p>
+            </div>
+          ) : null}
+
           <div>
             <label htmlFor="building-name" className="text-caption text-text-muted">
               Building Name

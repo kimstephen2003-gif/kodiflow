@@ -102,6 +102,7 @@ export interface KodiContextValue {
   toggleTheme: () => void
   workspaces: Workspace[]
   activeWorkspace: Workspace
+  ownerDisplayName: string
   activeProperty: Property
   activeWorkspaceBillings: PropertyBilling[]
   activePropertyBilling: PropertyBilling
@@ -1347,200 +1348,6 @@ interface CloudSnapshot {
   auditLog?: AuditLogEntry[]
 }
 
-interface SeedUnit {
-  unitNumber: string
-  type: string
-  rentAmount: number
-  status: UnitStatus
-  tenantName?: string
-  tenantPhone?: string
-  moveInDate?: string
-  depositAmount?: number
-  waterMeterPrevious: number
-  waterMeterCurrent: number
-  electricityMeterPrevious: number
-  electricityMeterCurrent: number
-}
-
-const SEED_UNITS: SeedUnit[] = [
-  {
-    unitNumber: 'A1',
-    type: 'Bedsitter',
-    rentAmount: 8500,
-    status: 'occupied',
-    tenantName: 'Grace Mwangi',
-    tenantPhone: '+254 712 345 601',
-    moveInDate: '2024-02-01',
-    depositAmount: 8500,
-    waterMeterPrevious: 1240,
-    waterMeterCurrent: 1252,
-    electricityMeterPrevious: 8640,
-    electricityMeterCurrent: 8788,
-  },
-  {
-    unitNumber: 'A2',
-    type: 'Bedsitter',
-    rentAmount: 8500,
-    status: 'occupied',
-    tenantName: 'Peter Otieno',
-    tenantPhone: '+254 712 345 602',
-    moveInDate: '2024-05-15',
-    depositAmount: 8500,
-    waterMeterPrevious: 860,
-    waterMeterCurrent: 871,
-    electricityMeterPrevious: 5120,
-    electricityMeterCurrent: 5205,
-  },
-  {
-    unitNumber: 'A3',
-    type: '1 Bedroom',
-    rentAmount: 14500,
-    status: 'occupied',
-    tenantName: 'Mary Njeri',
-    tenantPhone: '+254 712 345 603',
-    moveInDate: '2023-11-01',
-    depositAmount: 14500,
-    waterMeterPrevious: 1580,
-    waterMeterCurrent: 1594,
-    electricityMeterPrevious: 9140,
-    electricityMeterCurrent: 9272,
-  },
-  {
-    unitNumber: 'A4',
-    type: '1 Bedroom',
-    rentAmount: 14500,
-    status: 'vacant',
-    waterMeterPrevious: 720,
-    waterMeterCurrent: 720,
-    electricityMeterPrevious: 4310,
-    electricityMeterCurrent: 4310,
-  },
-  {
-    unitNumber: 'B1',
-    type: '2 Bedroom',
-    rentAmount: 22000,
-    status: 'occupied',
-    tenantName: 'Samuel Kiprop',
-    tenantPhone: '+254 712 345 604',
-    moveInDate: '2023-07-01',
-    depositAmount: 22000,
-    waterMeterPrevious: 620,
-    waterMeterCurrent: 640,
-    electricityMeterPrevious: 3910,
-    electricityMeterCurrent: 4027,
-  },
-  {
-    unitNumber: 'B2',
-    type: '2 Bedroom',
-    rentAmount: 22000,
-    status: 'occupied',
-    tenantName: 'Aisha Hassan',
-    tenantPhone: '+254 712 345 605',
-    moveInDate: '2024-01-10',
-    depositAmount: 22000,
-    waterMeterPrevious: 410,
-    waterMeterCurrent: 426,
-    electricityMeterPrevious: 2780,
-    electricityMeterCurrent: 2894,
-  },
-]
-
-const seedPromises = new Map<string, Promise<void>>()
-
-async function seedInitialPortfolio(
-  client: SupabaseClient,
-  userId: string,
-): Promise<void> {
-  const inFlight = seedPromises.get(userId)
-
-  if (inFlight) {
-    await inFlight
-    return
-  }
-
-  const promise = performSeed(client, userId).finally(() => {
-    seedPromises.delete(userId)
-  })
-
-  seedPromises.set(userId, promise)
-  await promise
-}
-
-async function performSeed(client: SupabaseClient, userId: string): Promise<void> {
-  const { data: sessionData } = await client.auth.getSession()
-  const metadata = sessionData.session?.user.user_metadata ?? {}
-  const metadataName =
-    typeof metadata.owner_name === 'string' ? metadata.owner_name.trim() : ''
-  const ownerName = metadataName || 'Joseph Kamau'
-  const ownerEmail = sessionData.session?.user.email ?? ''
-  const accountId = createId('org')
-  const propertyId = createId('prop')
-
-  const { error: accountError } = await client.from('owner_accounts').insert({
-    id: accountId,
-    user_id: userId,
-    name: 'Kamau Properties Ltd',
-    portfolio_name: 'Kamau Properties Ltd',
-    owner_name: ownerName,
-    owner_email: ownerEmail,
-    phone: '+254 700 000 000',
-    location: 'Ruiru, Kiambu',
-    plan: 'pro',
-  })
-
-  if (accountError) {
-    throw new Error(accountError.message)
-  }
-
-  const { error: propertyError } = await client.from('properties').insert({
-    id: propertyId,
-    user_id: userId,
-    owner_account_id: accountId,
-    name: 'Acacia Heights',
-    location: 'Ruiru',
-    address: 'Thika Road, Ruiru',
-    water_rate_per_cubic_meter: 150,
-    electricity_billing_mode: 'metered',
-    electricity_rate_per_kwh: 28,
-    fixed_electricity_fee: null,
-    garbage_fee_monthly: 300,
-    monthly_trends: [],
-    billing_cycle_started_at: null,
-  })
-
-  if (propertyError) {
-    throw new Error(propertyError.message)
-  }
-
-  const { error: unitsError } = await client.from('units').insert(
-    SEED_UNITS.map((unit) => ({
-      id: createId('unit'),
-      user_id: userId,
-      property_id: propertyId,
-      unit_number: unit.unitNumber,
-      type: unit.type,
-      rent_amount: unit.rentAmount,
-      status: unit.status,
-      tenant_name: unit.tenantName ?? null,
-      tenant_phone: unit.tenantPhone ?? null,
-      move_in_date: unit.moveInDate ?? null,
-      deposit_amount: unit.depositAmount ?? 0,
-      water_meter_previous: unit.waterMeterPrevious,
-      water_meter_current: unit.waterMeterCurrent,
-      electricity_meter_previous: unit.electricityMeterPrevious,
-      electricity_meter_current: unit.electricityMeterCurrent,
-      meter_photo_verified: false,
-      meter_reading_at: null,
-      amount_paid: 0,
-      arrears: 0,
-    })),
-  )
-
-  if (unitsError) {
-    throw new Error(unitsError.message)
-  }
-}
-
 async function fetchOwnerAccounts(
   client: SupabaseClient,
   userId: string,
@@ -1635,14 +1442,13 @@ async function fetchCloudSnapshot(
   client: SupabaseClient,
   userId: string,
 ): Promise<CloudSnapshot> {
-  let accounts = await fetchOwnerAccounts(client, userId)
+  const accounts = await fetchOwnerAccounts(client, userId)
+  const accountIds = accounts.map((account) => account.id)
 
-  if (accounts.length === 0) {
-    await seedInitialPortfolio(client, userId)
-    accounts = await fetchOwnerAccounts(client, userId)
+  if (accountIds.length === 0) {
+    return { workspaces: [], payments: [], expenses: [] }
   }
 
-  const accountIds = accounts.map((account) => account.id)
   const { data: propertyData, error: propertyError } = await client
     .from('properties')
     .select('*')
@@ -1932,12 +1738,37 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setCaretakerStaff(result.rows.map(rowToCaretakerStaff))
   }, [user, workspaces])
 
+  // Branding for the signed-in owner's private workspace. Demo Mode keeps the
+  // original Kamau Properties Ltd identity; a real owner is always labelled
+  // with their own company/owner name from auth metadata or their buildings.
+  const ownerDisplayName = useMemo(() => {
+    const signedInUser = session?.user ?? user
+
+    if (!signedInUser) {
+      return 'Kamau Properties Ltd'
+    }
+
+    const metadata = signedInUser.user_metadata ?? {}
+    const metadataOwnerName =
+      typeof metadata.owner_name === 'string' ? metadata.owner_name.trim() : ''
+    const metadataFullName =
+      typeof metadata.full_name === 'string' ? metadata.full_name.trim() : ''
+
+    return (
+      metadataOwnerName ||
+      metadataFullName ||
+      workspaces[0]?.ownerName ||
+      signedInUser.email?.split('@')[0] ||
+      'My Portfolio'
+    )
+  }, [session, user, workspaces])
+
   const emptyWorkspace = useMemo<Workspace>(
     () => ({
       id: '',
       name: 'My Portfolio',
       portfolioName: 'My Portfolio',
-      ownerName: 'Property Owner',
+      ownerName: ownerDisplayName,
       ownerEmail: '',
       phone: '',
       location: '',
@@ -1945,7 +1776,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       createdAt: '',
       properties: [],
     }),
-    [],
+    [ownerDisplayName],
   )
   const emptyProperty = useMemo<Property>(
     () => ({
@@ -2134,7 +1965,19 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         }
 
         if (snapshot.workspaces.length === 0) {
-          setSyncError('No cloud portfolio found. Showing demo data.')
+          // A fresh owner has no buildings yet: keep the workspace empty so the
+          // dashboard shows its own onboarding card instead of another
+          // portfolio's demo data.
+          setWorkspaces([])
+          setPayments([])
+          setExpenses([])
+          setMaintenanceTickets([])
+          setCaretakerStaff([])
+          setAuditLog([])
+          setOpeningArrears({})
+          setActiveWorkspaceId('')
+          setActivePropertyId('')
+          setSyncError(null)
           return
         }
 
@@ -3851,6 +3694,8 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           const { error: propertyError } = await client.from('properties').insert({
             id: property.id,
             user_id: userId,
+            owner_id: userId,
+            owner_name: ownerDisplayName,
             owner_account_id: workspace.id,
             name: property.name,
             location: property.location,
@@ -3919,7 +3764,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       return workspace
     },
-    [activePropertyId, activeWorkspaceId, user, workspaces],
+    [activePropertyId, activeWorkspaceId, ownerDisplayName, user, workspaces],
   )
 
   const addProperty = useCallback(
@@ -3987,17 +3832,13 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       const previousWorkspaces = workspaces
       const previousWorkspaceId = activeWorkspaceId
       const previousPropertyId = activePropertyId
-      const metadataName =
-        typeof user?.user_metadata?.owner_name === 'string'
-          ? user.user_metadata.owner_name.trim()
-          : ''
       const newWorkspace: Workspace | null = hasWorkspace
         ? null
         : {
             id: workspaceId,
             name: 'My Portfolio',
             portfolioName: 'My Portfolio',
-            ownerName: metadataName || 'Property Owner',
+            ownerName: ownerDisplayName,
             ownerEmail: user?.email ?? '',
             phone: '',
             location,
@@ -4052,6 +3893,8 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           const { error: propertyError } = await client.from('properties').insert({
             id: property.id,
             user_id: userId,
+            owner_id: userId,
+            owner_name: ownerDisplayName,
             owner_account_id: workspaceId,
             name: property.name,
             location: property.location,
@@ -4123,7 +3966,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       return property
     },
-    [activePropertyId, activeWorkspace, activeWorkspaceId, user, workspaces],
+    [activePropertyId, activeWorkspace, activeWorkspaceId, ownerDisplayName, user, workspaces],
   )
 
   const updatePropertySettings = useCallback(
@@ -4136,6 +3979,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         throw new Error('Building not found.')
       }
 
+      const nextOwnerName = input.ownerName?.trim() ?? ''
+      const targetWorkspace = workspaces.find((workspace) =>
+        workspace.properties.some((candidate) => candidate.id === input.id),
+      )
       const nextLocation =
         input.location !== undefined ? input.location.trim() : property.location
       const patched: Property = {
@@ -4196,12 +4043,50 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       }
       const previousWorkspaces = workspaces
 
-      setWorkspaces((current) => updateProperty(current, input.id, () => patched))
+      setWorkspaces((current) =>
+        current.map((workspace) =>
+          workspace.properties.some((candidate) => candidate.id === input.id)
+            ? {
+                ...workspace,
+                ownerName: nextOwnerName || workspace.ownerName,
+                properties: workspace.properties.map((candidate) =>
+                  candidate.id === input.id ? patched : candidate,
+                ),
+              }
+            : workspace,
+        ),
+      )
 
       if (supabase && user) {
         const client = supabase
+        const targetAccountId = targetWorkspace?.id ?? ''
 
         void (async () => {
+          if (nextOwnerName) {
+            const { error: authError } = await client.auth.updateUser({
+              data: { owner_name: nextOwnerName },
+            })
+
+            if (authError) {
+              setWorkspaces(previousWorkspaces)
+              setSyncError(`Owner name could not be updated: ${authError.message}`)
+              return
+            }
+
+            if (targetAccountId) {
+              const { error: accountError } = await client
+                .from('owner_accounts')
+                .update({ owner_name: nextOwnerName })
+                .eq('id', targetAccountId)
+
+              if (accountError) {
+                setWorkspaces(previousWorkspaces)
+                setSyncError(`Owner name could not be updated: ${accountError.message}`)
+                return
+              }
+            }
+          }
+
           const { error } = await client
             .from('properties')
             .update({
@@ -4221,6 +4106,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
               paying_bank: patched.payingBank,
               account_or_shortcode: patched.accountOrShortcode,
               late_penalty_percent: patched.latePenaltyPercent,
+              ...(nextOwnerName ? { owner_name: nextOwnerName } : {}),
             })
             .eq('id', input.id)
 
@@ -5249,6 +5135,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     toggleTheme,
     workspaces,
     activeWorkspace,
+    ownerDisplayName,
     activeProperty,
     activeWorkspaceBillings,
     activePropertyBilling,
