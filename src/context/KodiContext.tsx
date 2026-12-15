@@ -4302,39 +4302,68 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         const userId = user.id
 
         void (async () => {
-          const { data, error } = await client
+          const unitRows = created.map((unit) => ({
+            id: unit.id,
+            user_id: userId,
+            property_id: propertyId,
+            unit_number: unit.unitNumber,
+            floor: unit.floor,
+            type: unit.type,
+            rent_amount: unit.rentAmount,
+            status: unit.status,
+            tenant_name: unit.tenantName,
+            tenant_phone: unit.tenantPhone,
+            move_in_date: unit.moveInDate,
+            deposit_amount: unit.depositAmount,
+            water_meter_previous: unit.waterMeterPrevious,
+            water_meter_current: unit.waterMeterCurrent,
+            electricity_meter_previous: unit.electricityMeterPrevious,
+            electricity_meter_current: unit.electricityMeterCurrent,
+            meter_photo_verified: unit.meterPhotoVerified,
+            meter_reading_at: unit.meterReadingAt,
+            amount_paid: 0,
+            security_deposit_held: unit.securityDepositHeld,
+            national_id: unit.nationalId,
+            kra_pin: unit.kraPin,
+            tenant_doc_url: unit.tenantDocUrl,
+            secondary_phones: unit.secondaryPhones,
+            bank_payer_name: unit.bankPayerName,
+            opening_balance: unit.openingBalance,
+          }))
+
+          // The live policy checks owner_id against the signed-in user, and
+          // building_id is the canonical building column. Older deployments
+          // only have user_id/property_id, so drop an optional column when
+          // Supabase reports it as missing instead of failing the whole save.
+          let ownershipColumns: Record<string, string> = {
+            owner_id: userId,
+            building_id: propertyId,
+          }
+          let result = await client
             .from('units')
-            .insert(
-              created.map((unit) => ({
-                id: unit.id,
-                user_id: userId,
-                property_id: propertyId,
-                unit_number: unit.unitNumber,
-                floor: unit.floor,
-                type: unit.type,
-                rent_amount: unit.rentAmount,
-                status: unit.status,
-                tenant_name: unit.tenantName,
-                tenant_phone: unit.tenantPhone,
-                move_in_date: unit.moveInDate,
-                deposit_amount: unit.depositAmount,
-                water_meter_previous: unit.waterMeterPrevious,
-                water_meter_current: unit.waterMeterCurrent,
-                electricity_meter_previous: unit.electricityMeterPrevious,
-                electricity_meter_current: unit.electricityMeterCurrent,
-                meter_photo_verified: unit.meterPhotoVerified,
-                meter_reading_at: unit.meterReadingAt,
-                amount_paid: 0,
-                security_deposit_held: unit.securityDepositHeld,
-                national_id: unit.nationalId,
-                kra_pin: unit.kraPin,
-                tenant_doc_url: unit.tenantDocUrl,
-                secondary_phones: unit.secondaryPhones,
-                bank_payer_name: unit.bankPayerName,
-                opening_balance: unit.openingBalance,
-              })),
-            )
+            .insert(unitRows.map((row) => ({ ...row, ...ownershipColumns })))
             .select()
+
+          while (result.error) {
+            const message = result.error.message
+            const missingColumn = (['building_id', 'owner_id'] as const).find(
+              (column) => column in ownershipColumns && isMissingColumnError(message, column),
+            )
+
+            if (!missingColumn) {
+              break
+            }
+
+            const nextColumns = { ...ownershipColumns }
+            delete nextColumns[missingColumn]
+            ownershipColumns = nextColumns
+            result = await client
+              .from('units')
+              .insert(unitRows.map((row) => ({ ...row, ...ownershipColumns })))
+              .select()
+          }
+
+          const { data, error } = result
 
           if (error) {
             setWorkspaces(previousWorkspaces)

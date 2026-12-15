@@ -3430,13 +3430,16 @@ export function LandlordDashboard() {
               </p>
               <h1 className="mt-sm text-title text-primary">{ownerDisplayName}</h1>
               <p className="mt-xs flex flex-wrap items-center gap-sm text-body text-text-muted">
-                {activeWorkspace.portfolioName &&
+                {!user &&
+                activeWorkspace.portfolioName &&
                 activeWorkspace.portfolioName !== ownerDisplayName ? (
                   <span>{activeWorkspace.portfolioName}</span>
                 ) : null}
                 <span className="inline-flex items-center gap-xs">
                   <MapPin className="size-3.5" aria-hidden="true" />
-                  {activeWorkspace.location || 'Location not set'}
+                  {(user
+                    ? activeProperty.location || activeWorkspace.location
+                    : activeWorkspace.location) || 'Location not set'}
                 </span>
               </p>
               <div className="mt-sm flex flex-wrap items-center gap-xs text-caption text-text-muted">
