@@ -7,23 +7,24 @@ import {
 } from 'motion/react'
 import {
   ArrowRight,
-  Building,
   Check,
   ChevronDown,
   Download,
+  House,
   KeyRound,
   LayoutGrid,
   LogOut,
-  Moon,
   PanelsTopLeft,
+  ReceiptText,
+  Settings,
   ShieldCheck,
-  Sun,
+  TrendingUp,
   UserRound,
 } from 'lucide-react'
 import { useKodi } from '../context/KodiContext'
 import { getInitials } from '../lib/format'
 import { buildingLabel } from '../lib/workspaces'
-import type { NavView, Role, Workspace } from '../types/kodi'
+import type { DashboardSection, NavView, Role, Workspace } from '../types/kodi'
 import { Bounce, Pulse } from './AttentionSeekers'
 import { Button } from './Button'
 import { MagneticButton } from './MotionPrimitives'
@@ -57,13 +58,15 @@ export function Navbar() {
     activeWorkspace,
     ownerDisplayName,
     selectWorkspace,
-    theme,
-    toggleTheme,
     workspaces,
     user,
     openAuthModal,
     signOut,
     caretakerLocked,
+    dashboardSection,
+    setDashboardSection,
+    dashboardUnitsFocus,
+    focusDashboardUnits,
   } = useKodi()
   const [ownerMenuOpen, setOwnerMenuOpen] = useState(false)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
@@ -71,33 +74,68 @@ export function Navbar() {
   const roleDisabled = activePage === 'showcase' || caretakerLocked
   const mobileNavVisible =
     !caretakerLocked && !(activePage === 'workspace' && activeRole === 'caretaker')
+
+  function openDashboard(section: DashboardSection = 'overview') {
+    setActivePage('workspace')
+    setActiveRole('landlord')
+    setDashboardSection(section)
+  }
+
   const mobileNavItems = [
     {
-      key: 'showcase',
-      label: 'Showcase',
+      key: 'dashboard',
+      label: 'Dashboard',
       icon: LayoutGrid,
-      active: activePage === 'showcase',
-      onSelect: () => setActivePage('showcase'),
+      active:
+        activePage === 'workspace' &&
+        activeRole === 'landlord' &&
+        dashboardSection === 'overview' &&
+        !dashboardUnitsFocus,
+      onSelect: () => openDashboard('overview'),
     },
     {
-      key: 'landlord',
-      label: 'Landlord',
-      icon: ShieldCheck,
-      active: activePage === 'workspace' && activeRole === 'landlord',
+      key: 'units',
+      label: 'Units',
+      icon: House,
+      active:
+        activePage === 'workspace' &&
+        activeRole === 'landlord' &&
+        dashboardSection === 'overview' &&
+        dashboardUnitsFocus,
       onSelect: () => {
-        setActivePage('workspace')
-        setActiveRole('landlord')
+        openDashboard('overview')
+        focusDashboardUnits()
       },
     },
     {
-      key: 'caretaker',
-      label: 'Caretaker',
-      icon: KeyRound,
-      active: activePage === 'workspace' && activeRole === 'caretaker',
-      onSelect: () => {
-        setActivePage('workspace')
-        setActiveRole('caretaker')
-      },
+      key: 'billing',
+      label: 'Billing',
+      icon: ReceiptText,
+      active:
+        activePage === 'workspace' &&
+        activeRole === 'landlord' &&
+        dashboardSection === 'billing',
+      onSelect: () => openDashboard('billing'),
+    },
+    {
+      key: 'reports',
+      label: 'Reports',
+      icon: TrendingUp,
+      active:
+        activePage === 'workspace' &&
+        activeRole === 'landlord' &&
+        dashboardSection === 'kra',
+      onSelect: () => openDashboard('kra'),
+    },
+    {
+      key: 'settings',
+      label: 'Settings',
+      icon: Settings,
+      active:
+        activePage === 'workspace' &&
+        activeRole === 'landlord' &&
+        dashboardSection === 'settings',
+      onSelect: () => openDashboard('settings'),
     },
   ]
   const { scrollY } = useScroll()
@@ -181,8 +219,8 @@ export function Navbar() {
             className="focus-ring flex shrink-0 items-center gap-sm whitespace-nowrap rounded-md p-xs text-left text-text hover:bg-surface-subtle"
             aria-label="KodiFlow home"
           >
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary text-primary-contrast shadow-card">
-              <Building className="size-5" aria-hidden="true" />
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary font-display text-section font-bold text-primary-contrast shadow-card">
+              K
             </span>
             <span className="hidden min-w-0 flex-col sm:flex">
               <span className="text-section">
@@ -398,27 +436,13 @@ export function Navbar() {
               <span className="hidden xl:inline">Install App</span>
             </button>
           ) : null}
-
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="focus-ring inline-flex size-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text hover:border-accent/50 hover:bg-surface-subtle sm:size-10"
-          >
-            {theme === 'dark' ? (
-              <Sun className="size-4" aria-hidden="true" />
-            ) : (
-              <Moon className="size-4" aria-hidden="true" />
-            )}
-          </button>
         </div>
       </div>
     </motion.header>
       {mobileNavVisible ? (
         <nav
           aria-label="Primary navigation"
-          className="pb-safe fixed inset-x-0 bottom-0 z-40 grid grid-cols-3 border-t border-border bg-surface md:hidden"
+          className="pb-safe fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-surface md:hidden"
         >
           {mobileNavItems.map((item) => {
             const Icon = item.icon
@@ -429,7 +453,7 @@ export function Navbar() {
                 type="button"
                 aria-current={item.active ? 'page' : undefined}
                 onClick={item.onSelect}
-                className={`focus-ring relative flex min-h-14 flex-col items-center justify-center gap-xs px-sm py-xs text-caption ${
+                className={`focus-ring relative flex min-h-14 flex-col items-center justify-center gap-xs px-xs py-xs text-caption ${
                   item.active
                     ? 'text-primary'
                     : 'text-text-muted hover:bg-surface-subtle hover:text-text'
@@ -438,7 +462,7 @@ export function Navbar() {
                 {item.active ? (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-primary"
+                    className="absolute inset-x-4 top-0 h-0.5 rounded-full bg-primary"
                   />
                 ) : null}
                 <Icon className="size-5" aria-hidden="true" />

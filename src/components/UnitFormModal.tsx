@@ -858,7 +858,7 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
               </Button>
               <Button
                 onClick={handleSettle}
-                className="border border-warning bg-warning text-accent-text hover:bg-warning/90 dark:text-primary-contrast"
+                className="border border-warning bg-warning text-text hover:bg-warning/90"
               >
                 <LogOut className="size-4" aria-hidden="true" />
                 Confirm Vacate &amp; Settle

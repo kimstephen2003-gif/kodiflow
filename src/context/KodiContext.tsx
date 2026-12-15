@@ -36,6 +36,7 @@ import type {
   CaretakerStaff,
   CreateWorkspaceInput,
   CustomRecurringCharge,
+  DashboardSection,
   Expense,
   ExpenseCategory,
   LogAuditInput,
@@ -57,7 +58,6 @@ import type {
   SettlementType,
   SubmitMaintenanceTicketInput,
   SubmitMeterReadingInput,
-  Theme,
   Unit,
   UnitBilling,
   UnitStatus,
@@ -98,8 +98,11 @@ export interface KodiContextValue {
   auditLog: AuditLogEntry[]
   logAudit: (input: LogAuditInput) => AuditLogEntry
   activeBuildingId: string
-  theme: Theme
-  toggleTheme: () => void
+  dashboardSection: DashboardSection
+  setDashboardSection: (section: DashboardSection) => void
+  dashboardUnitsFocus: boolean
+  dashboardUnitsFocusToken: number
+  focusDashboardUnits: () => void
   workspaces: Workspace[]
   activeWorkspace: Workspace
   ownerDisplayName: string
@@ -288,53 +291,7 @@ const METER_PHOTOS_STORAGE_KEY = 'kodiflow.meter-photos.v1'
 const CARETAKER_PIN_STORAGE_KEY = 'kodiflow.caretaker-pin.v1'
 const CARETAKER_LOCK_STORAGE_KEY = 'kodiflow.caretaker-lock.v1'
 const MAINTENANCE_TICKETS_STORAGE_KEY = 'kodiflow.maintenance-tickets.v1'
-const THEME_STORAGE_KEY = 'kodiflow_theme'
 const DEFAULT_CARETAKER_PIN = '1234'
-
-function readInitialTheme(): Theme {
-  if (typeof window === 'undefined') {
-    return 'light'
-  }
-
-  try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
-
-    if (stored === 'dark' || stored === 'light') {
-      return stored
-    }
-  } catch {
-    // Fall through to the attribute/system preference.
-  }
-
-  const attribute = document.documentElement.dataset.theme
-
-  if (attribute === 'dark' || attribute === 'light') {
-    return attribute
-  }
-
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-}
-
-function applyTheme(theme: Theme): void {
-  if (typeof document === 'undefined') {
-    return
-  }
-
-  document.documentElement.dataset.theme = theme
-  document.documentElement.classList.toggle('dark', theme === 'dark')
-}
-
-function persistTheme(theme: Theme): void {
-  if (typeof window === 'undefined') {
-    return
-  }
-
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme)
-  } catch {
-    // The theme still applies for this session when storage is unavailable.
-  }
-}
 
 function normalizePin(value: string): string | null {
   const pin = value.trim()
@@ -1623,7 +1580,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   )
   const [caretakerLocked, setCaretakerLocked] = useState<boolean>(readInitialLockState)
   const [caretakerPin, setCaretakerPin] = useState<string>(readStoredCaretakerPin)
-  const [theme, setTheme] = useState<Theme>(readInitialTheme)
+  const [dashboardSection, setDashboardSectionState] = useState<DashboardSection>('overview')
+  const [dashboardUnitsFocus, setDashboardUnitsFocus] = useState(false)
+  const [dashboardUnitsFocusToken, setDashboardUnitsFocusToken] = useState(0)
   const [workspaces, setWorkspaces] = useState<Workspace[]>(INITIAL_WORKSPACES)
   const [payments, setPayments] = useState<Payment[]>(INITIAL_PAYMENTS)
   const [expenses, setExpenses] = useState<Expense[]>(INITIAL_EXPENSES)
@@ -1837,11 +1796,6 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
   const activeUnitBillings = activePropertyBilling.units
   const activePropertyMetrics = activePropertyBilling.metrics
-
-  useEffect(() => {
-    applyTheme(theme)
-    persistTheme(theme)
-  }, [theme])
 
   useEffect(() => {
     persistLockState(caretakerLocked)
@@ -2207,8 +2161,15 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     })()
   }, [openingArrears, payments, user, workspaces])
 
-  const toggleTheme = useCallback(() => {
-    setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+  const setDashboardSection = useCallback((section: DashboardSection) => {
+    setDashboardSectionState(section)
+    setDashboardUnitsFocus(false)
+  }, [])
+
+  const focusDashboardUnits = useCallback(() => {
+    setDashboardSectionState('overview')
+    setDashboardUnitsFocus(true)
+    setDashboardUnitsFocusToken((token) => token + 1)
   }, [])
 
   const setActiveRole = useCallback(
@@ -5160,8 +5121,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     auditLog,
     logAudit,
     activeBuildingId: activeProperty.id,
-    theme,
-    toggleTheme,
+    dashboardSection,
+    setDashboardSection,
+    dashboardUnitsFocus,
+    dashboardUnitsFocusToken,
+    focusDashboardUnits,
     workspaces,
     activeWorkspace,
     ownerDisplayName,

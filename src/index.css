@@ -1,42 +1,43 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:where(.dark, .dark *));
-
 :root {
   color-scheme: light;
 
-  /* Palette — Royal Blue & Cyan (Classic Fintech Light) */
-  --color-primary: #2563EB;
-  --color-primary-hover: #1D4ED8;
-  --color-primary-contrast: #FFFFFF;
-  --color-background: #F4F7FC;
-  --color-surface: #FFFFFF;
-  --color-surface-subtle: #EEF3FA;
-  --color-accent: #0891B2;
-  --color-accent-hover: #0E7490;
-  --color-accent-soft: #E0F2FE;
-  --color-accent-text: #0E7490;
-  --color-text: #0F172A;
-  --color-text-muted: #475569;
-  --color-secondary: #334155;
-  --color-border: #DCE4F2;
-  --color-success: #0D9488;
-  --color-warning: #D97706;
-  --color-danger: #DC2626;
-  --color-info: #0284C7;
+  /* Palette — Cream-White & Muted Royal Blue (calm, low-glare light mode) */
+  --color-primary: #2C5AA0;
+  --color-primary-hover: #234882;
+  --color-primary-contrast: #FCFBF7;
+  --color-background: #F6F3EC;
+  --color-surface: #FCFBF7;
+  --color-surface-subtle: #EFECE4;
+  --color-accent: #5B7699;
+  --color-accent-hover: #46617F;
+  --color-accent-soft: #E8ECF1;
+  --color-accent-text: #3E5A78;
+  --color-text: #182232;
+  --color-text-muted: #566376;
+  --color-secondary: #3D4A5C;
+  --color-border: #E2DDD2;
+  --color-success: #277A72;
+  --color-success-soft: #E6F2F0;
+  --color-warning: #B56E18;
+  --color-warning-soft: #F8EFE2;
+  --color-danger: #B83B3B;
+  --color-danger-soft: #F9E8E8;
+  --color-info: #4A6E8A;
 
   /* 3D architectural model materials */
-  --color-model-stone: #E2E8F0;
-  --color-model-pavement: #CBD5E1;
-  --color-model-foliage: #5E8C7A;
-  --color-model-trunk: #334155;
-  --color-model-slab: #EDF2F9;
-  --color-model-travertine: #DCE4F2;
-  --color-model-charcoal: #1E293B;
-  --color-model-tank: #0F172A;
-  --color-model-solar: #1E3A5F;
-  --color-model-metal: #94A3B8;
-  --color-model-glow: #0891B2;
+  --color-model-stone: #E4DFD5;
+  --color-model-pavement: #D6CFC2;
+  --color-model-foliage: #6B8A76;
+  --color-model-trunk: #4A4136;
+  --color-model-slab: #EFEBE2;
+  --color-model-travertine: #DED6C8;
+  --color-model-charcoal: #2B2F36;
+  --color-model-tank: #1E242C;
+  --color-model-solar: #34465C;
+  --color-model-metal: #9A938A;
+  --color-model-glow: #2C5AA0;
 
   /* Type stacks */
   --font-display: 'Plus Jakarta Sans', sans-serif;
@@ -57,55 +58,8 @@
   --opacity-disabled: 0.45;
 
   /* Header surface: fully opaque so scrolling content never bleeds through */
-  --header-surface: #FFFFFF;
-  --header-border: #DCE4F2;
-}
-
-/*  Dark mode - Deep navy surfaces with the same Royal Blue & Cyan brand.
-    Applied via the `dark` class / `data-theme="dark"` that the theme switcher
-    toggles on <html>. */
-:root[data-theme='dark'],
-:root.dark {
-  color-scheme: dark;
-
-  --color-primary: #2563EB;
-  --color-primary-hover: #3B82F6;
-  --color-primary-contrast: #FFFFFF;
-  --color-background: #0B1220;
-  --color-surface: #111A2C;
-  --color-surface-subtle: #1B2740;
-  --color-accent: #22D3EE;
-  --color-accent-hover: #67E8F9;
-  --color-accent-soft: #0E2A3B;
-  --color-accent-text: #A5F3FC;
-  --color-text: #E2E8F0;
-  --color-text-muted: #94A3B8;
-  --color-secondary: #CBD5E1;
-  --color-border: #24324A;
-  --color-success: #2DD4BF;
-  --color-warning: #FBBF24;
-  --color-danger: #F87171;
-  --color-info: #7DD3FC;
-
-  /* 3D architectural model materials - cool navy night palette */
-  --color-model-stone: #24324A;
-  --color-model-pavement: #1B2740;
-  --color-model-foliage: #3F6B5C;
-  --color-model-trunk: #0F172A;
-  --color-model-slab: #2B3A55;
-  --color-model-travertine: #33445F;
-  --color-model-charcoal: #E2E8F0;
-  --color-model-tank: #070D18;
-  --color-model-solar: #17304D;
-  --color-model-metal: #64748B;
-  --color-model-glow: #22D3EE;
-
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-elevated: 0 14px 32px -8px rgba(0, 0, 0, 0.6), 0 4px 12px -4px rgba(0, 0, 0, 0.45);
-  --shadow-focus: 0 0 0 3px rgba(34, 211, 238, 0.4);
-
-  --header-surface: var(--color-surface);
-  --header-border: var(--color-border);
+  --header-surface: #FCFBF7;
+  --header-border: #E2DDD2;
 }
 
 @theme {
@@ -133,9 +87,9 @@
   --radius-xl: 1.5rem;
   --radius-full: 9999px;
 
-  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-elevated: 0 12px 28px -6px rgba(15, 23, 42, 0.12), 0 4px 10px -3px rgba(15, 23, 42, 0.06);
-  --shadow-focus: 0 0 0 3px rgba(37, 99, 235, 0.28);
+  --shadow-card: 0 1px 3px rgba(24, 34, 50, 0.05), 0 1px 2px rgba(24, 34, 50, 0.04);
+  --shadow-elevated: 0 12px 28px -6px rgba(24, 34, 50, 0.1), 0 4px 10px -3px rgba(24, 34, 50, 0.05);
+  --shadow-focus: 0 0 0 3px rgba(44, 90, 160, 0.28);
 }
 
 @theme inline {
@@ -154,8 +108,11 @@
   --color-text-muted: var(--color-text-muted);
   --color-border: var(--color-border);
   --color-success: var(--color-success);
+  --color-success-soft: var(--color-success-soft);
   --color-warning: var(--color-warning);
+  --color-warning-soft: var(--color-warning-soft);
   --color-danger: var(--color-danger);
+  --color-danger-soft: var(--color-danger-soft);
   --color-info: var(--color-info);
 }
 
@@ -354,7 +311,7 @@
   pointer-events: none;
   background: radial-gradient(
     260px circle at var(--mouse-x, 50%) var(--mouse-y, 50%),
-    rgba(8, 145, 178, 0.24),
+    rgba(44, 90, 160, 0.16),
     transparent 80%
   );
   transition: opacity 0.22s ease;
@@ -385,7 +342,7 @@
     margin: -9px 0 0 -9px;
     border-radius: var(--radius-full);
     border: 1.5px solid var(--color-accent);
-    box-shadow: 0 0 0 3px rgba(8, 145, 178, 0.24);
+    box-shadow: 0 0 0 3px rgba(91, 118, 153, 0.2);
     pointer-events: none;
   }
 }
@@ -434,18 +391,8 @@ h4.text-primary {
   }
 }
 
-/* In dark mode the brand ink flips to warm white, so solid brand fills
-   (buttons, tab pills, logo chips) switch to their contrasting text. */
-:root[data-theme='dark'] .bg-primary {
-  color: var(--color-primary-contrast);
-}
-
-:root[data-theme='dark'] .receipt-print-document {
-  color-scheme: light;
-}
-
-/* Printable documents stay on light paper even in dark mode. */
-:root[data-theme='dark'] .print-paper {
+/* Printable documents always render on light paper. */
+.print-paper {
   color-scheme: light;
   color: #000000;
   background-color: #ffffff;

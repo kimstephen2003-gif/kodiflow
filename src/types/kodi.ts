@@ -1,6 +1,12 @@
 export type NavView = 'showcase' | 'workspace'
 export type Role = 'landlord' | 'caretaker'
-export type Theme = 'light' | 'dark'
+export type DashboardSection =
+  | 'overview'
+  | 'billing'
+  | 'arrears'
+  | 'utilities'
+  | 'kra'
+  | 'settings'
 
 export interface TenantAccountSession {
   phone: string

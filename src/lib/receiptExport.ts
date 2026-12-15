@@ -28,7 +28,7 @@ async function captureReceipt(element: HTMLElement): Promise<HTMLCanvasElement> 
 
   return html2canvas(element, {
     scale: 2,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#FCFBF7',
     useCORS: true,
     logging: false,
   })

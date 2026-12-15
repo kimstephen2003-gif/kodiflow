@@ -4,9 +4,10 @@ KodiFlow is the centralized workspace for apartment and hostel operations: rent,
 expenses, tenants, and multi-owner reporting. This document is the single source of truth for the
 visual language used by the static navigation shell and screen shells.
 
-The active theme is **Royal Blue & Cyan (Classic Fintech Light)**: a cool `#F4F7FC` canvas,
-solid white cards and header, Royal Blue `#2563EB` for brand actions, Cyan `#0891B2` for secondary
-highlights, and teal / amber / red reserved strictly for financial status.
+The active theme is **Cream-White & Muted Royal Blue (calm, low-glare light mode)**: a warm
+`#F6F3EC` canvas, soft cream-white `#FCFBF7` cards and header, muted slate-royal blue `#2C5AA0`
+for brand actions, and desaturated teal / amber / red reserved strictly for financial status. The
+app is locked to this light theme; there is no dark-mode toggle.
 
 All tokens live in `src/index.css`. Component files consume semantic Tailwind utilities or CSS
 variables only. No `.tsx` file may contain a raw hex color, font family, pixel radius, or shadow
@@ -61,51 +62,51 @@ reading uses `--font-mono` with `font-variant-numeric: tabular-nums`.
 | KPI Currency Total | `.text-kpi` | `clamp(1.0625rem, 4.6vw, 1.75rem)` | `700` | `1.15` | `tabular-nums` | KPI totals |
 | Amounts / Readings / M-Pesa | `.text-amount` | `0.875rem` / `14px` | `500` | `1.4` | `tabular-nums` | KES amounts, m³ / kWh readings, M-Pesa codes |
 
-Headings always render in primary ink (`#0F172A`), never in brand fill; Royal Blue is reserved
-for actions, active tabs, and interactive accents.
+Headings always render in primary ink (`#182232`), never in brand fill; the muted Royal Blue is
+reserved for actions, active tabs, and interactive accents.
 
 ---
 
 ## 3. Color Palette
 
-The interface follows **Royal Blue & Cyan (Classic Fintech Light)**: crisp white surfaces on a
-cool blue-tinted canvas, dark slate ink, Royal Blue as the primary brand and action color, and
-Cyan as the secondary highlight. `@theme inline` maps the tokens into Tailwind utilities such as
+The interface follows **Cream-White & Muted Royal Blue**: soft cream-white surfaces on a warm
+paper canvas, deep slate ink, a toned-down slate-royal blue as the primary brand and action color,
+and a muted steel-blue accent. `@theme inline` maps the tokens into Tailwind utilities such as
 `bg-primary`, `text-text-muted`, `bg-accent-soft`, and `border-border`.
 
 | Token | Value | Semantic usage |
 | --- | --- | --- |
-| `--color-primary` | `#2563EB` | **Royal Blue** — primary action buttons, active pill tabs, brand icon chips, active navigation |
-| `--color-primary-hover` | `#1D4ED8` | **Deep Royal Blue** — primary button hover |
-| `--color-primary-contrast` | `#FFFFFF` | **Pure White** — text and icons on Royal Blue surfaces |
-| `--color-background` | `#F4F7FC` | **Cool Fintech Canvas** — app background |
-| `--color-surface` | `#FFFFFF` | **Solid White** — sticky header, cards, drawers, modals, inputs |
-| `--color-surface-subtle` | `#EEF3FA` | **Blue Mist** — segmented tracks, table headers, row hover |
-| `--color-accent` | `#0891B2` | **Cyan** — eyebrows, brand accents, focus-adjacent highlights, hover borders |
-| `--color-accent-hover` | `#0E7490` | **Deep Cyan** — accent hover |
-| `--color-accent-soft` | `#E0F2FE` | **Soft Cyan Wash** — icon badges and subtle active pills |
-| `--color-accent-text` | `#0E7490` | **Cyan Ink** — text on soft cyan badges |
-| `--color-text` | `#0F172A` | **Slate Ink** — primary text, headings, table cells |
-| `--color-text-muted` | `#475569` | **Slate Grey** — secondary text, metadata |
-| `--color-secondary` | `#334155` | **Deep Slate** — secondary outline buttons, chart bars |
-| `--color-border` | `#DCE4F2` | **Blue Hairline** — crisp `1px` borders on cards, header, inputs |
-| `--color-success` | `#0D9488` | **Collected Teal** — Paid badges, collected rent, overpayments |
-| `--color-warning` | `#D97706` | **Arrears Amber** — prior arrears, partial balances |
-| `--color-danger` | `#DC2626` | **Unpaid Red** — current unpaid balances, overdue and invalid meter alerts |
-| `--color-info` | `#0284C7` | **Info Sky** — informational badges and repair-in-progress states |
+| `--color-primary` | `#2C5AA0` | **Muted Royal Blue** — primary action buttons, active pill tabs, brand icon chips, active navigation |
+| `--color-primary-hover` | `#234882` | **Deep Slate-Royal** — primary button hover |
+| `--color-primary-contrast` | `#FCFBF7` | **Cream White** — text and icons on Royal Blue surfaces |
+| `--color-background` | `#F6F3EC` | **Warm Cream Canvas** — app background |
+| `--color-surface` | `#FCFBF7` | **Soft Cream-White** — sticky header, bottom navbar, cards, drawers, modals, inputs |
+| `--color-surface-subtle` | `#EFECE4` | **Warm Hover Surface** — segmented tracks, table headers, row hover |
+| `--color-accent` | `#5B7699` | **Muted Steel Blue** — eyebrows, brand accents, focus-adjacent highlights, hover borders |
+| `--color-accent-hover` | `#46617F` | **Deep Steel Blue** — accent hover |
+| `--color-accent-soft` | `#E8ECF1` | **Soft Blue-Grey Wash** — icon badges and subtle active pills |
+| `--color-accent-text` | `#3E5A78` | **Steel Ink** — text on soft accent badges |
+| `--color-text` | `#182232` | **Slate Ink** — primary text, headings, table cells |
+| `--color-text-muted` | `#566376` | **Muted Slate** — secondary text, metadata |
+| `--color-secondary` | `#3D4A5C` | **Deep Slate** — secondary outline buttons, chart bars |
+| `--color-border` | `#E2DDD2` | **Warm Hairline** — `1px` borders on cards, header, bottom nav, inputs |
+| `--color-success` | `#277A72` | **Collected Teal** — Paid badges, collected rent, overpayments |
+| `--color-success-soft` | `#E6F2F0` | **Pastel Teal** — collected / paid badge background |
+| `--color-warning` | `#B56E18` | **Arrears Amber** — prior arrears, partial balances |
+| `--color-warning-soft` | `#F8EFE2` | **Pastel Amber** — prior arrears badge background |
+| `--color-danger` | `#B83B3B` | **Unpaid Red** — current unpaid balances, overdue and invalid meter alerts |
+| `--color-danger-soft` | `#F9E8E8` | **Pastel Red** — current unpaid badge background |
+| `--color-info` | `#4A6E8A` | **Info Slate Blue** — informational badges and repair-in-progress states |
 
-The sticky header and every card are fully opaque white with a `1px solid #DCE4F2` border:
-`--header-surface: #FFFFFF` and `--header-border: #DCE4F2`. There is zero translucent scroll
-bleed and no dark bar in light mode.
+The sticky header and bottom navigation bar are fully opaque cream-white with a
+`1px solid #E2DDD2` border: `--header-surface: #FCFBF7` and `--header-border: #E2DDD2`. There is
+zero translucent scroll bleed and no pure-white glare. The app is locked to this light theme:
+there is no dark mode and no theme toggle.
 
-**Dark mode** keeps the same brand and re-derives everything on deep navy: background `#0B1220`,
-surface `#111A2C`, border `#24324A`, text `#E2E8F0`, muted `#94A3B8`, Cyan `#22D3EE`, Teal
-`#2DD4BF`, Amber `#FBBF24`, Red `#F87171`. The header stays opaque (surface fill, border hairline).
-
-Additional material tokens (`--color-model-*`) describe the 3D apartment model in cool
-architectural tones: stone `#E2E8F0`, pavement `#CBD5E1`, sage foliage `#5E8C7A`, slate trunks
-`#334155`, concrete slabs `#EDF2F9`, travertine `#DCE4F2`, charcoal `#1E293B`, tanks `#0F172A`,
-solar glass `#1E3A5F`, silver frames `#94A3B8`, and the cyan bay glow `#0891B2`.
+Additional material tokens (`--color-model-*`) describe the 3D apartment model in warm
+architectural tones: stone `#E4DFD5`, pavement `#D6CFC2`, sage foliage `#6B8A76`, warm trunks
+`#4A4136`, concrete slabs `#EFEBE2`, travertine `#DED6C8`, charcoal `#2B2F36`, tanks `#1E242C`,
+solar glass `#34465C`, silver frames `#9A938A`, and the muted blue bay glow `#2C5AA0`.
 
 ---
 
@@ -143,7 +144,7 @@ The `--space-*` variables are mapped to Tailwind's `--spacing-*` namespace so `x
 | --- | --- | --- | --- |
 | `--shadow-card` | `0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04)` | `shadow-card` | Cards, buttons |
 | `--shadow-elevated` | `0 12px 28px -6px rgba(15, 23, 42, 0.12), 0 4px 10px -3px rgba(15, 23, 42, 0.06)` | `shadow-elevated` | Showcase frames, dropdown menus, mobile shell |
-| `--shadow-focus` | `0 0 0 3px rgba(37, 99, 235, 0.28)` | `.focus-ring` | Keyboard focus treatment |
+| `--shadow-focus` | `0 0 0 3px rgba(44, 90, 160, 0.28)` | `.focus-ring` | Keyboard focus treatment |
 
 `.focus-ring:focus-visible` applies `--shadow-focus`, removes the browser outline, and moves the
 border to `--color-accent`.
@@ -172,9 +173,13 @@ border to `--color-accent`.
 - The unit rent roll renders as stacked cards below `md` (no horizontal overflow); the full table
   is desktop-only. Building switchers and filter chips stay horizontally scrollable with tall
   touch targets.
-- A fixed bottom navigation bar (Showcase / Landlord / Caretaker) appears below `md`, on a solid
-  white surface with a top hairline and `pb-safe` (safe-area inset). It is hidden inside the
-  caretaker field view, which owns its own 3-tab bottom navigation.
+- A fixed bottom navigation bar (Dashboard / Units / Billing / Reports / Settings) appears below
+  `md`, on a solid cream-white surface with a top hairline and `pb-safe` (safe-area inset). It is
+  hidden inside the caretaker field view, which owns its own 3-tab bottom navigation. Every item
+  is at least `44px` tall with the icon stacked above its label.
+- The Landlord Dashboard upper navigation is a 5-column underline bar (Overview / Billing /
+  Arrears / Utilities / KRA Tax) with thin icons stacked above compact labels and a
+  `2px solid #2C5AA0` underline on the active tab.
 - Tenant statement tables drop their minimum width and tighten cell padding below `sm`.
 
 ---
@@ -184,7 +189,7 @@ border to `--color-accent`.
 Every interactive element must define the following states:
 
 - **Hover** — shift the background tint and/or increase border contrast. Boxes and cards also use
-  `.pulse-box` for the Cyan hover pulse described in Section 9.
+  `.pulse-box` for the muted steel-blue hover pulse described in Section 9.
 - **Focus** — use the `.focus-ring` class. `focus-visible` renders the Royal Blue focus ring from
   `--shadow-focus`.
 - **Disabled** — apply `disabled` to the native control, use `--opacity-disabled` (`45%`), and show
@@ -198,27 +203,26 @@ Every interactive element must define the following states:
 
 | Surface | Width | Contents |
 | --- | --- | --- |
-| Navbar | Full width, `68px` → `56px` on scroll | Solid white bar: Royal Blue brand chip, view switcher, owner dropdown, role preview, Royal Blue Book a Viewing CTA, theme toggle. Below `md`, primary destinations move to the bottom bar |
-| Mobile bottom nav | Full width, fixed | Showcase / Landlord / Caretaker tabs with `min-h-14`, solid white surface, top hairline, safe-area padding |
-| Footer | Full width | Deep slate bar: cyan brand badge, Ruiru location, 2026 copyright, oversized KodiFlow display wordmark |
-| Product Showcase | Centered `1280px` | Cool canvas hero, white stage, blue-mist feature band, asymmetric Bento grid |
-| Landlord Dashboard | Centered `1280px` | Owner header, 2-column mobile KPI grid, 8/4 analytics, full-width ledger with mobile unit cards |
+| Navbar | Full width, `68px` → `56px` on scroll | Solid cream-white bar: `[K]` KodiFlow brand chip, view switcher, owner workspace menu, role preview, owner sign-in/out. No theme toggle. Below `md`, primary destinations move to the bottom bar |
+| Mobile bottom nav | Full width, fixed | Dashboard / Units / Billing / Reports / Settings with `min-h-14`, solid cream-white surface, top hairline, safe-area padding |
+| Footer | Full width | Deep slate bar: steel-blue brand badge, Ruiru location, 2026 copyright, oversized KodiFlow display wordmark |
+| Product Showcase | Centered `1280px` | Warm cream canvas hero, cream-white stage, warm feature band, asymmetric Bento grid |
+| Landlord Dashboard | Centered `1280px` | Workspace row, action row, 5-tab underline bar, 2-column mobile KPI grid, 8/4 analytics, full-width ledger with mobile unit cards |
 | Caretaker Field View | Centered `440px` | Water / Electricity switcher, meter cards, validation, 3-tab bottom navigation with safe-area padding |
 | Tenant Portal | Centered `1280px` | Tenant auth tabs, statement, payment flow, repair tracker |
 
 ### App state wiring
 
-`src/App.tsx` owns four pieces of state:
+`src/App.tsx` owns three pieces of state:
 
 1. `view` / `activePage` — `showcase` or `workspace`.
 2. `ownerId` / `activeWorkspace` — drives all workspace copy, KPIs, and ledger data.
 3. `role` / `activeRole` — `landlord` or `caretaker`; resolves to `LandlordDashboard` or
    `CaretakerView` while in the Live Workspace.
-4. `theme` — persisted in `localStorage`; the Royal Blue & Cyan system is the light default, with
-   a navy dark variant. `KodiContext` syncs `theme` onto `data-theme` and the `dark` class.
 
-Changing any of these updates the shell immediately, with `motion/react` driving the page
-crossfade.
+`KodiContext` additionally shares `dashboardSection` between the dashboard's upper tabs and the
+mobile bottom navigation, so Dashboard / Units / Billing / Reports / Settings can deep-link into
+the matching Landlord Dashboard section. The app is locked to the cream-white light theme.
 
 ---
 
@@ -259,18 +263,18 @@ Reusable primitives live in `src/components/MotionPrimitives.tsx` and
 | --- | --- | --- |
 | `SmoothScroll` | `lenis` inertia scrolling driven by a `requestAnimationFrame` loop with cleanup; skipped entirely under `prefers-reduced-motion: reduce` | `src/App.tsx` shell |
 | `MagneticButton` | Cursor offset within a `140px` radius pulled through `useMotionValue` + `useSpring`, capped at `±8px`, snapping back on `onMouseLeave` | "Explore Live Workspace", "Book a Viewing", "Record Payment", "Save Reading" |
-| `TiltSpotlightCard` | 3D tilt (`rotateX` / `rotateY` capped at `±4deg`) plus a cursor spotlight rendered by the `.spotlight-card` utility in Cyan | Bento cards on the showcase and the KPI cards on the landlord dashboard |
+| `TiltSpotlightCard` | 3D tilt (`rotateX` / `rotateY` capped at `±4deg`) plus a cursor spotlight rendered by the `.spotlight-card` utility in muted steel blue | Bento cards on the showcase and the KPI cards on the landlord dashboard |
 | `ScrollReveal` | `opacity: 0, y: 18` → `opacity: 1, y: 0` once in view | Showcase feature band, Bento cards, KPI cards |
-| `CustomCursor` | `18px` Cyan ring trailing the pointer with springs, scaling `1.5×` over interactive elements | App shell |
+| `CustomCursor` | `18px` muted steel-blue ring trailing the pointer with springs, scaling `1.5×` over interactive elements | App shell |
 | `BackToTopButton` | `AnimatePresence` fade/scale in after `window.scrollY > 320` | App shell |
 
 The navbar is a shrinking sticky bar: `useScroll()` + `useMotionValueEvent` animate its height
 from `--nav-height` to `--nav-height-condensed` after `24px` of scroll. The header surface is
-solid white (never translucent), so content never bleeds through while scrolling.
+solid cream-white (never translucent), so content never bleeds through while scrolling.
 
 ### CSS hover pulse
 
 Every card and box carries the `.pulse-box` utility. On hover it lifts `2px`, switches its border
-to Cyan, and settles back to `--shadow-card`. Applied to the product stage, simulator summary,
+to muted steel blue, and settles back to `--shadow-card`. Applied to the product stage, simulator summary,
 Bento cards, KPI cards, chart and KPLC panels, ledger containers, meter and info cards, expense
 cards, invoice statement boxes, payment form, WhatsApp preview, 3D HUD card, and expense modal.

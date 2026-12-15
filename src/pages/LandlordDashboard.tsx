@@ -10,6 +10,7 @@ import {
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import {
+  AlertTriangle,
   ArrowUpRight,
   Bell,
   Building2,
@@ -19,7 +20,6 @@ import {
   ChevronDown,
   CircleDollarSign,
   Clock,
-  Cloud,
   CloudOff,
   Coins,
   Copy,
@@ -30,11 +30,12 @@ import {
   KeyRound,
   Landmark,
   Layers,
-  LayoutDashboard,
+  LayoutGrid,
   Lock,
   MapPin,
   MessageSquare,
   Pencil,
+  PlugZap,
   Plus,
   Printer,
   Receipt,
@@ -42,6 +43,7 @@ import {
   Send,
   ShieldAlert,
   TrendingUp,
+  UserRound,
   Users,
   Wallet,
   Wrench,
@@ -74,6 +76,7 @@ import { normalizeKenyanPhone, sanitizeAmountInput } from '../lib/validation'
 import { MAINTENANCE_CATEGORY_LABELS } from '../types/kodi'
 import type {
   CaretakerStaff,
+  DashboardSection,
   Expense,
   ExpenseCategory,
   InvoiceStatus,
@@ -86,13 +89,6 @@ import type {
 } from '../types/kodi'
 
 type UnitFilter = 'all' | 'occupied' | 'vacant' | 'arrears'
-type DashboardSection =
-  | 'overview'
-  | 'billing'
-  | 'arrears'
-  | 'utilities'
-  | 'kra'
-  | 'team'
 type KpiTone = 'primary' | 'success' | 'warning' | 'danger' | 'accent'
 
 const pillSpring = { type: 'spring', stiffness: 420, damping: 34 } as const
@@ -102,12 +98,11 @@ const dashboardSections: {
   label: string
   icon: LucideIcon
 }[] = [
-  { value: 'overview', label: 'Overview & Units', icon: LayoutDashboard },
-  { value: 'billing', label: 'Billing & M-Pesa', icon: Wallet },
-  { value: 'arrears', label: 'Arrears & Reminders', icon: Bell },
-  { value: 'utilities', label: 'Utilities & Meters', icon: Gauge },
-  { value: 'kra', label: 'KRA Tax & Reports', icon: Landmark },
-  { value: 'team', label: 'Team & Audit', icon: Users },
+  { value: 'overview', label: 'Overview', icon: LayoutGrid },
+  { value: 'billing', label: 'Billing', icon: Receipt },
+  { value: 'arrears', label: 'Arrears', icon: AlertTriangle },
+  { value: 'utilities', label: 'Utilities', icon: PlugZap },
+  { value: 'kra', label: 'KRA Tax', icon: Landmark },
 ]
 
 function clickableRowProps(onActivate: () => void, label: string) {
@@ -133,9 +128,9 @@ const unitFilters: { value: UnitFilter; label: string }[] = [
 
 const kpiToneClasses: Record<KpiTone, string> = {
   primary: 'bg-primary/10 text-primary',
-  success: 'bg-success/10 text-success',
-  warning: 'bg-warning/10 text-warning',
-  danger: 'bg-danger/10 text-danger',
+  success: 'bg-success-soft text-success',
+  warning: 'bg-warning-soft text-warning',
+  danger: 'bg-danger-soft text-danger',
   accent: 'bg-accent-soft text-accent-text',
 }
 
@@ -186,6 +181,17 @@ function electricityRuleLabel(mode: string, rate: number | null, fee: number | n
   }
 
   return `Sub-Metered · ${formatKes(rate ?? 0)}/kWh`
+}
+
+function propertyLocationLine(property: Property, fallback: string): string {
+  const primary = (property.location || property.areaOrEstate || '').trim()
+  const county = (property.townAndCounty || '').replace(/ County$/i, '').trim()
+
+  if (primary && county && !primary.toLowerCase().includes(county.toLowerCase())) {
+    return `${primary}, ${county}`
+  }
+
+  return primary || county || fallback || 'Location not set'
 }
 
 const monthFormatter = new Intl.DateTimeFormat('en-KE', { month: 'short', year: 'numeric' })
@@ -2373,9 +2379,9 @@ interface SmartAlert {
 }
 
 const smartAlertToneClasses: Record<BadgeTone, string> = {
-  success: 'border-success/30 bg-success/5 text-success',
-  warning: 'border-warning/40 bg-warning/5 text-warning',
-  danger: 'border-danger/30 bg-danger/5 text-danger',
+  success: 'border-success/30 bg-success-soft text-success',
+  warning: 'border-warning/40 bg-warning-soft text-warning',
+  danger: 'border-danger/30 bg-danger-soft text-danger',
   accent: 'border-accent/40 bg-accent-soft text-accent-text',
   neutral: 'border-border bg-surface-subtle text-text-muted',
 }
@@ -3215,14 +3221,24 @@ export function LandlordDashboard() {
     inspectUnitId,
     clearInspectUnit,
     selectProperty,
+    selectWorkspace,
+    workspaces,
     user,
     isSyncing,
     syncError,
     activeBuildingId,
     lockToCaretakerMode,
+    dashboardSection,
+    setDashboardSection,
+    dashboardUnitsFocus,
+    dashboardUnitsFocusToken,
+    openTenantPortal,
+    setActivePage,
+    setActiveRole,
   } = useKodi()
+  const section = dashboardSection
   const [filter, setFilter] = useState<UnitFilter>('all')
-  const [section, setSection] = useState<DashboardSection>('overview')
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false)
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null)
   const [ledgerOpen, setLedgerOpen] = useState(false)
   const [expenseModalOpen, setExpenseModalOpen] = useState(false)
@@ -3248,8 +3264,47 @@ export function LandlordDashboard() {
   const [actionsOpen, setActionsOpen] = useState(false)
   const [statementPrintOpen, setStatementPrintOpen] = useState(false)
   const actionsMenuRef = useRef<HTMLDivElement>(null)
+  const workspaceMenuRef = useRef<HTMLDivElement>(null)
+  const unitsSectionRef = useRef<HTMLElement>(null)
 
   const closeStatementPrint = useCallback(() => setStatementPrintOpen(false), [])
+
+  useEffect(() => {
+    if (!workspaceMenuOpen) {
+      return
+    }
+
+    function handlePointerDown(event: PointerEvent) {
+      if (
+        workspaceMenuRef.current &&
+        !workspaceMenuRef.current.contains(event.target as Node)
+      ) {
+        setWorkspaceMenuOpen(false)
+      }
+    }
+
+    function handleKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setWorkspaceMenuOpen(false)
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [workspaceMenuOpen])
+
+  useEffect(() => {
+    if (!dashboardUnitsFocus || section !== 'overview') {
+      return
+    }
+
+    unitsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [dashboardUnitsFocus, dashboardUnitsFocusToken, section])
 
   useEffect(() => {
     if (!actionsOpen) {
@@ -3419,86 +3474,149 @@ export function LandlordDashboard() {
   return (
     <div className="mx-auto max-w-page px-md py-xl lg:px-lg">
       <header className="border-b border-border pb-lg">
-        <div className="flex flex-col gap-lg lg:flex-row lg:items-start lg:justify-between">
-          <div className="flex items-start gap-md">
-            <span className="hidden size-12 shrink-0 items-center justify-center rounded-md bg-primary text-section text-primary-contrast shadow-card sm:flex">
-              {getInitials(ownerDisplayName)}
-            </span>
-            <div className="min-w-0">
-              <p className="text-caption uppercase tracking-wide text-primary">
-                Landlord command dashboard
-              </p>
-              <h1 className="mt-sm text-title text-primary">{ownerDisplayName}</h1>
-              <p className="mt-xs flex flex-wrap items-center gap-sm text-body text-text-muted">
-                {!user &&
-                activeWorkspace.portfolioName &&
-                activeWorkspace.portfolioName !== ownerDisplayName ? (
-                  <span>{activeWorkspace.portfolioName}</span>
-                ) : null}
-                <span className="inline-flex items-center gap-xs">
-                  <MapPin className="size-3.5" aria-hidden="true" />
-                  {(user
-                    ? activeProperty.location || activeWorkspace.location
-                    : activeWorkspace.location) || 'Location not set'}
+        <div className="flex flex-col gap-md sm:flex-row sm:items-start sm:justify-between">
+          <div ref={workspaceMenuRef} className="relative min-w-0">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={workspaceMenuOpen}
+              onClick={() => setWorkspaceMenuOpen((open) => !open)}
+              className="focus-ring flex max-w-full items-center gap-sm rounded-md border border-transparent p-xs text-left hover:border-border hover:bg-surface-subtle"
+            >
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-primary text-label text-primary-contrast shadow-card">
+                {getInitials(ownerDisplayName)}
+              </span>
+              <span className="min-w-0">
+                <h1 className="truncate text-section text-text">{ownerDisplayName}</h1>
+                <span className="mt-xs flex items-center gap-xs truncate text-caption text-text-muted">
+                  <MapPin className="size-3 shrink-0" aria-hidden="true" />
+                  {activeProperty.name} •{' '}
+                  {propertyLocationLine(activeProperty, activeWorkspace.location)}
                 </span>
-              </p>
-              <div className="mt-sm flex flex-wrap items-center gap-xs text-caption text-text-muted">
-                <span className="inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs">
-                  <Building2 className="size-3" aria-hidden="true" />
-                  {activeWorkspace.properties.length}{' '}
-                  {activeWorkspace.properties.length === 1 ? 'building' : 'buildings'}
-                </span>
-                <span className="inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs">
-                  <Users className="size-3" aria-hidden="true" />
-                  {activeUnitBillings.length} units in view
-                </span>
-                <span
-                  className={`inline-flex items-center gap-xs rounded-full border px-sm py-xs ${
-                    user
-                      ? 'border-success/30 bg-success/10 text-success'
-                      : 'border-border bg-surface'
-                  }`}
+              </span>
+              <ChevronDown className="size-4 shrink-0 text-text-muted" aria-hidden="true" />
+            </button>
+
+            <AnimatePresence>
+              {workspaceMenuOpen ? (
+                <motion.div
+                  key="workspace-menu"
+                  role="menu"
+                  aria-label="Owner workspaces and buildings"
+                  initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  className="absolute left-0 top-full z-50 mt-sm max-h-[70vh] w-72 max-w-[calc(100vw-2rem)] origin-top-left overflow-y-auto rounded-md border border-border bg-surface p-xs text-text shadow-elevated"
                 >
-                  {user ? (
-                    <Cloud className="size-3" aria-hidden="true" />
-                  ) : (
-                    <CloudOff className="size-3" aria-hidden="true" />
-                  )}
-                  {user
-                    ? isSyncing
-                      ? 'Syncing…'
-                      : 'Live Workspace'
-                    : 'Demo Mode · Sign in to save to cloud'}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-xs rounded-full border px-sm py-xs tabular-nums ${
-                    metrics.totalArrears > 0
-                      ? 'border-danger/30 bg-danger/10 text-danger'
-                      : 'border-success/30 bg-success/10 text-success'
-                  }`}
-                >
-                  <Bell className="size-3" aria-hidden="true" />
-                  {formatKes(metrics.totalArrears)} in arrears
-                </span>
-              </div>
-            </div>
+                  <p className="px-sm py-xs text-caption uppercase tracking-wide text-text-muted">
+                    Owner workspaces
+                  </p>
+                  {workspaces.map((workspace) => {
+                    const isActive = workspace.id === activeWorkspace.id
+                    const unitCount = workspace.properties.reduce(
+                      (sum, property) => sum + property.units.length,
+                      0,
+                    )
+
+                    return (
+                      <button
+                        key={workspace.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isActive}
+                        onClick={() => {
+                          selectWorkspace(workspace.id)
+                          setWorkspaceMenuOpen(false)
+                          setSelectedUnitId(null)
+                        }}
+                        className={`focus-ring flex w-full items-center gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle ${
+                          isActive ? 'bg-surface-subtle' : ''
+                        }`}
+                      >
+                        <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-primary text-caption text-primary-contrast">
+                          {getInitials(workspace.name)}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-label text-text">
+                            {workspace.name}
+                          </span>
+                          <span className="block text-caption font-normal text-text-muted">
+                            {workspace.properties.length}{' '}
+                            {workspace.properties.length === 1 ? 'building' : 'buildings'} ·{' '}
+                            {unitCount} units
+                          </span>
+                        </span>
+                        {isActive ? (
+                          <Check className="size-4 shrink-0 text-accent" aria-hidden="true" />
+                        ) : null}
+                      </button>
+                    )
+                  })}
+                  <p className="mt-xs border-t border-border px-sm py-xs pt-sm text-caption uppercase tracking-wide text-text-muted">
+                    Buildings
+                  </p>
+                  {activeWorkspace.properties.map((property) => {
+                    const isActive = property.id === activeProperty.id
+
+                    return (
+                      <button
+                        key={property.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isActive}
+                        onClick={() => {
+                          selectProperty(property.id)
+                          setSelectedUnitId(null)
+                          setWorkspaceMenuOpen(false)
+                        }}
+                        className={`focus-ring flex w-full items-center gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle ${
+                          isActive ? 'bg-surface-subtle' : ''
+                        }`}
+                      >
+                        <Building2 className="size-4 shrink-0 text-text-muted" aria-hidden="true" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-label text-text">
+                            {property.name}
+                          </span>
+                          <span className="block text-caption font-normal text-text-muted">
+                            {property.units.length} units · {property.location || 'No location'}
+                          </span>
+                        </span>
+                        {isActive ? (
+                          <Check className="size-4 shrink-0 text-accent" aria-hidden="true" />
+                        ) : null}
+                      </button>
+                    )
+                  })}
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
           </div>
 
-          <div className="flex flex-wrap items-center gap-sm lg:justify-end">
+          <span
+            className={`inline-flex shrink-0 items-center gap-xs self-start rounded-full border px-sm py-xs text-caption ${
+              user
+                ? 'border-success/30 bg-success-soft text-success'
+                : 'border-border bg-surface text-text-muted'
+            }`}
+          >
+            {user ? (
+              <span className="size-2 rounded-full bg-success" aria-hidden="true" />
+            ) : (
+              <CloudOff className="size-3" aria-hidden="true" />
+            )}
+            {user ? (isSyncing ? 'Syncing…' : 'Live Workspace') : 'Demo Mode'}
+          </span>
+        </div>
+
+        <div className="mt-md flex flex-wrap items-center gap-sm">
             <Button
               onClick={() => setSmsReconcilerOpen(true)}
               className="min-h-11"
             >
-              <MessageSquare className="size-4" aria-hidden="true" />
-              Record Payment / SMS
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => setSetupWizardOpen(true)}
-              className="min-h-11"
-            >
               <Plus className="size-4" aria-hidden="true" />
-              Add Property
+              Record Payment / SMS
             </Button>
             <div ref={actionsMenuRef} className="relative">
               <button
@@ -3595,6 +3713,15 @@ export function LandlordDashboard() {
                       hint="Clean statement ready to share"
                       onSelect={handlePrintOwnerStatement}
                     />
+                    <ActionMenuItem
+                      icon={Plus}
+                      label="Add Property"
+                      hint="Register a new building in this workspace"
+                      onSelect={() => {
+                        setActionsOpen(false)
+                        setSetupWizardOpen(true)
+                      }}
+                    />
                     {activeProperty.id ? (
                       <ActionMenuItem
                         icon={Pencil}
@@ -3677,50 +3804,43 @@ export function LandlordDashboard() {
               </AnimatePresence>
             </div>
           </div>
-        </div>
 
-        <div
-          className="no-scrollbar mt-lg flex gap-xs overflow-x-auto pb-xs"
-          role="tablist"
-          aria-label="Buildings"
-        >
-          {activeWorkspace.properties.map((property) => {
-            const isActive = property.id === activeProperty.id
-            return (
-              <button
-                key={property.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => {
-                  selectProperty(property.id)
-                  setSelectedUnitId(null)
-                }}
-                className={`focus-ring relative min-h-11 shrink-0 rounded-md border px-md py-sm text-left text-label ${
-                  isActive
-                    ? 'border-primary text-primary-contrast'
-                    : 'border-border bg-surface text-text-muted hover:border-secondary/40 hover:bg-surface-subtle hover:text-text'
-                }`}
-              >
-                {isActive ? (
-                  <motion.span
-                    layoutId="building-tab-pill"
-                    transition={pillSpring}
-                    aria-hidden="true"
-                    className="absolute inset-0 rounded-md bg-primary"
-                  />
-                ) : null}
-                <span className="relative z-10 flex items-center gap-xs">
-                  <Building2 className="size-4" aria-hidden="true" />
-                  {property.name}
-                </span>
-                <span className="relative z-10 mt-xs block text-caption font-normal opacity-80">
-                  {property.units.length} units · {property.location || 'No location'}
-                </span>
-              </button>
-            )
-          })}
-        </div>
+        {activeWorkspace.properties.length > 0 ? (
+        <nav aria-label="Dashboard sections" className="mt-lg border-b border-border">
+          <div role="tablist" aria-label="Dashboard sections" className="grid grid-cols-5">
+            {dashboardSections.map((option) => {
+              const Icon = option.icon
+              const isActive = section === option.value
+
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setDashboardSection(option.value)}
+                  className={`focus-ring relative flex min-h-12 flex-col items-center justify-center gap-xs px-xs py-sm text-caption transition-colors ${
+                    isActive
+                      ? 'text-primary'
+                      : 'text-text-muted hover:bg-surface-subtle hover:text-text'
+                  }`}
+                >
+                  <Icon className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                  <span className="text-center leading-tight">{option.label}</span>
+                  {isActive ? (
+                    <motion.span
+                      layoutId="dashboard-section-underline"
+                      transition={pillSpring}
+                      aria-hidden="true"
+                      className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-primary"
+                    />
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
+        </nav>
+        ) : null}
 
         {syncError ? (
           <p
@@ -3732,7 +3852,7 @@ export function LandlordDashboard() {
         ) : null}
       </header>
 
-      {activeWorkspace.properties.length === 0 ? (
+      {activeWorkspace.properties.length === 0 && section !== 'settings' ? (
         <section
           aria-label="Welcome to your workspace"
           className="mt-lg rounded-lg border border-dashed border-accent/50 bg-accent-soft p-xl text-center"
@@ -3751,45 +3871,6 @@ export function LandlordDashboard() {
         </section>
       ) : (
         <>
-      <nav aria-label="Dashboard sections" className="mt-lg border-b border-border">
-        <div
-          role="tablist"
-          aria-label="Dashboard sections"
-          className="no-scrollbar -mb-px flex gap-xs overflow-x-auto"
-        >
-          {dashboardSections.map((option) => {
-            const Icon = option.icon
-            const isActive = section === option.value
-
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setSection(option.value)}
-                className={`focus-ring relative inline-flex min-h-11 shrink-0 items-center gap-xs rounded-t-md px-md py-sm text-label transition-colors ${
-                  isActive
-                    ? 'text-text'
-                    : 'text-text-muted hover:bg-surface-subtle hover:text-text'
-                }`}
-              >
-                <Icon className="size-4" aria-hidden="true" />
-                {option.label}
-                {isActive ? (
-                  <motion.span
-                    layoutId="dashboard-section-underline"
-                    transition={pillSpring}
-                    aria-hidden="true"
-                    className="absolute inset-x-sm bottom-0 h-0.5 rounded-full bg-accent"
-                  />
-                ) : null}
-              </button>
-            )
-          })}
-        </div>
-      </nav>
-
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
           key={section}
@@ -3922,7 +4003,7 @@ export function LandlordDashboard() {
             onOpenRepairs={() => setRepairsOpen(true)}
             onReviewKyc={() => {
               setFilter('occupied')
-              setSection('overview')
+              setDashboardSection('overview')
             }}
           />
           <div className="grid gap-md md:grid-cols-3">
@@ -3991,56 +4072,133 @@ export function LandlordDashboard() {
         </div>
       ) : null}
 
-      {section === 'team' ? (
-        <div className="mt-lg grid gap-md md:grid-cols-2 xl:grid-cols-3">
-          <SectionActionCard
-            icon={Users}
-            title="Caretaker team"
-            description="Add staff, reset PINs, and review who has field access."
-            actionLabel="Manage team"
-            onAction={() => setCaretakerTeamOpen(true)}
-          />
-          <SectionActionCard
-            icon={ScrollText}
-            title="Audit log"
-            description="Every owner and caretaker action across this building."
-            actionLabel="Open audit log"
-            onAction={() => setAuditOpen(true)}
-          />
-          <SectionActionCard
-            icon={KeyRound}
-            title="Landlord PIN"
-            description="The 4-digit code that unlocks the dashboard from field mode."
-            actionLabel="Set PIN"
-            onAction={() => setPinModalOpen(true)}
-          />
-          <SectionActionCard
-            icon={linkCopied ? Check : Copy}
-            title="Caretaker link"
-            description="Share a direct field-access link for the active building."
-            actionLabel={linkCopied ? 'Link copied' : 'Copy link'}
-            onAction={() => {
-              void copyText(caretakerUrl(activeBuildingId)).then(() => {
-                setLinkCopied(true)
-                window.setTimeout(() => setLinkCopied(false), 2000)
-              })
-            }}
-          />
-          <SectionActionCard
-            icon={Lock}
-            title="Caretaker mode"
-            description="Lock this device to field mode for a handover."
-            actionLabel="Lock device"
-            onAction={lockToCaretakerMode}
-          />
-          <SectionActionCard
-            icon={ShieldAlert}
-            title="Reset workspace data"
-            description="Clear units, payments, and expenses for this workspace. This cannot be undone."
-            actionLabel="Reset data"
-            tone="danger"
-            onAction={() => setResetWorkspaceOpen(true)}
-          />
+      {section === 'settings' ? (
+        <div className="mt-lg space-y-lg">
+          <section aria-label="Workspace settings">
+            <h2 className="text-section text-primary">Workspace settings</h2>
+            <p className="mt-xs text-label text-text-muted">
+              {activeWorkspace.name} · {activeWorkspace.properties.length}{' '}
+              {activeWorkspace.properties.length === 1 ? 'building' : 'buildings'} ·{' '}
+              {activeWorkspace.properties.reduce(
+                (sum, property) => sum + property.units.length,
+                0,
+              )}{' '}
+              units
+            </p>
+            <div className="mt-md grid gap-md md:grid-cols-2 xl:grid-cols-3">
+              <SectionActionCard
+                icon={Building2}
+                title="Building settings"
+                description={
+                  activeProperty.id
+                    ? `Rates, charges and details for ${activeProperty.name}.`
+                    : 'Register your first building to manage its settings.'
+                }
+                actionLabel={activeProperty.id ? 'Edit building' : 'Add building'}
+                onAction={() => {
+                  if (activeProperty.id) {
+                    setEditBuildingOpen(true)
+                  } else {
+                    setSetupWizardOpen(true)
+                  }
+                }}
+              />
+              <SectionActionCard
+                icon={Plus}
+                title="Add property"
+                description="Register a new building and its units in this workspace."
+                actionLabel="Run setup wizard"
+                onAction={() => setSetupWizardOpen(true)}
+              />
+              <SectionActionCard
+                icon={KeyRound}
+                title="Landlord PIN"
+                description="The 4-digit code that unlocks the dashboard from field mode."
+                actionLabel="Set PIN"
+                onAction={() => setPinModalOpen(true)}
+              />
+            </div>
+          </section>
+
+          <section aria-label="Team and audit">
+            <h2 className="text-section text-primary">Team &amp; audit</h2>
+            <p className="mt-xs text-label text-text-muted">
+              Staff access, audit history, and device handover for this workspace.
+            </p>
+            <div className="mt-md grid gap-md md:grid-cols-2 xl:grid-cols-3">
+              <SectionActionCard
+                icon={Users}
+                title="Caretaker team"
+                description="Add staff, reset PINs, and review who has field access."
+                actionLabel="Manage team"
+                onAction={() => setCaretakerTeamOpen(true)}
+              />
+              <SectionActionCard
+                icon={ScrollText}
+                title="Audit log"
+                description="Every owner and caretaker action across this building."
+                actionLabel="Open audit log"
+                onAction={() => setAuditOpen(true)}
+              />
+              <SectionActionCard
+                icon={linkCopied ? Check : Copy}
+                title="Caretaker link"
+                description="Share a direct field-access link for the active building."
+                actionLabel={linkCopied ? 'Link copied' : 'Copy link'}
+                onAction={() => {
+                  void copyText(caretakerUrl(activeBuildingId)).then(() => {
+                    setLinkCopied(true)
+                    window.setTimeout(() => setLinkCopied(false), 2000)
+                  })
+                }}
+              />
+              <SectionActionCard
+                icon={Lock}
+                title="Caretaker mode"
+                description="Lock this device to field mode for a handover."
+                actionLabel="Lock device"
+                onAction={lockToCaretakerMode}
+              />
+              <SectionActionCard
+                icon={ShieldAlert}
+                title="Reset workspace data"
+                description="Clear units, payments, and expenses for this workspace. This cannot be undone."
+                actionLabel="Reset data"
+                tone="danger"
+                onAction={() => setResetWorkspaceOpen(true)}
+              />
+            </div>
+          </section>
+
+          <section aria-label="Quick links">
+            <h2 className="text-section text-primary">Quick links</h2>
+            <p className="mt-xs text-label text-text-muted">
+              Jump to the other KodiFlow surfaces.
+            </p>
+            <div className="mt-md grid gap-md md:grid-cols-2 xl:grid-cols-3">
+              <SectionActionCard
+                icon={LayoutGrid}
+                title="Product Showcase"
+                description="See the marketing tour of the KodiFlow workspace."
+                actionLabel="Open showcase"
+                onAction={() => setActivePage('showcase')}
+              />
+              <SectionActionCard
+                icon={KeyRound}
+                title="Caretaker Mode"
+                description="Preview the field view as a caretaker."
+                actionLabel="Switch to caretaker"
+                onAction={() => setActiveRole('caretaker')}
+              />
+              <SectionActionCard
+                icon={UserRound}
+                title="Tenant Portal"
+                description="Open the tenant statement, payment, and repair portal."
+                actionLabel="Open tenant portal"
+                onAction={() => openTenantPortal()}
+              />
+            </div>
+          </section>
         </div>
       ) : null}
 
@@ -4072,7 +4230,9 @@ export function LandlordDashboard() {
 
       {section === 'overview' || section === 'billing' ? (
       <motion.section
-        className="pulse-box mt-lg rounded-lg border border-border bg-surface shadow-card"
+        ref={unitsSectionRef}
+        id="units-billing"
+        className="pulse-box mt-lg scroll-mt-24 rounded-lg border border-border bg-surface shadow-card"
       >
         {section === 'overview' ? (
           <div>

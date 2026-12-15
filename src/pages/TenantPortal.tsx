@@ -3019,7 +3019,7 @@ function ReceiptExport({
         left: '-10000px',
         top: 0,
         width: '760px',
-        background: '#FFFFFF',
+        background: '#FCFBF7',
         pointerEvents: 'none',
       }}
     >

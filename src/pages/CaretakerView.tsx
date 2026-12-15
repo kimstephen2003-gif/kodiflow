@@ -1067,6 +1067,7 @@ export function CaretakerView() {
     caretakerLocked,
     caretakerSession,
     endCaretakerSession,
+    setActiveRole,
   } = useKodi()
   const [tab, setTab] = useState<FieldTab>('meters')
   const [utility, setUtility] = useState<UtilityType>('water')
@@ -1169,6 +1170,13 @@ export function CaretakerView() {
               />
               {caretakerSession ? (
                 <ActionMenuItem icon={X} label="End shift" onSelect={endCaretakerSession} />
+              ) : null}
+              {!caretakerLocked ? (
+                <ActionMenuItem
+                  icon={Building2}
+                  label="Back to landlord view"
+                  onSelect={() => setActiveRole('landlord')}
+                />
               ) : null}
               <ActionMenuItem
                 icon={KeyRound}
