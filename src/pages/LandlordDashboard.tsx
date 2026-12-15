@@ -4800,7 +4800,7 @@ export function LandlordDashboard() {
             </div>
             <Button
               onClick={() => setSmsReconcilerOpen(true)}
-              className="min-h-11 lg:shrink-0"
+              className="min-h-11 lg:shrink-0 lg:bg-electric lg:hover:bg-electric-deep"
             >
               <Plus className="size-4" aria-hidden="true" />
               Record Payment / SMS
