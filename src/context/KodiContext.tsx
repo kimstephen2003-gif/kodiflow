@@ -1657,6 +1657,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [syncError, setSyncError] = useState<string | null>(null)
   const signedInUserIdRef = useRef<string | null>(null)
   const syncRef = useRef<{ userId: string; promise: Promise<CloudSnapshot> } | null>(null)
+  const liveUnitIdsRef = useRef<Set<string>>(new Set())
   const clearedPortfolioRef = useRef(false)
   const clearedUserIdRef = useRef<string | null>(null)
   const rolledPeriodsRef = useRef<Set<string>>(new Set())
@@ -1906,6 +1907,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const resetToDemoData = useCallback(() => {
+    liveUnitIdsRef.current = new Set()
     setWorkspaces(clearedPortfolioRef.current ? [] : INITIAL_WORKSPACES)
     setPayments(clearedPortfolioRef.current ? [] : INITIAL_PAYMENTS)
     setExpenses(clearedPortfolioRef.current ? [] : INITIAL_EXPENSES)
@@ -1969,6 +1971,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           // A fresh owner has no buildings yet: keep the workspace empty so the
           // dashboard shows its own onboarding card instead of another
           // portfolio's demo data.
+          liveUnitIdsRef.current = new Set()
           setWorkspaces([])
           setPayments([])
           setExpenses([])
@@ -1983,6 +1986,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           return
         }
 
+        liveUnitIdsRef.current = new Set(
+          snapshot.workspaces.flatMap((workspace) =>
+            workspace.properties.flatMap((property) => property.units.map((unit) => unit.id)),
+          ),
+        )
         setWorkspaces(snapshot.workspaces)
         setPayments(snapshot.payments)
         setExpenses(snapshot.expenses)
@@ -2728,6 +2736,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   )
 
   const openTenantPortal = useCallback((request: TenantPortalRequest = {}) => {
+    setSyncError(null)
     setTenantPortal(request)
     updateUrlParams((params) => {
       params.delete('receipt')
@@ -2750,6 +2759,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const closeTenantPortal = useCallback(() => {
+    setSyncError(null)
     setTenantPortal(null)
     updateUrlParams((params) => {
       params.delete('pay')
@@ -3121,12 +3131,16 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
       // Tenants pay without an owner account, so this must not depend on a
       // session. The database trigger fills user_id from the unit's building.
-      if (!supabase) {
+      const isLiveUnit = liveUnitIdsRef.current.has(unit.id)
+
+      // Demo/fallback units (seeded or not loaded from Supabase) must settle
+      // locally so STK Push never writes to public.payments for a demo row.
+      if (!supabase || (!user && !isLiveUnit)) {
         return { ...payment, saved: Promise.resolve() }
       }
 
       const client = supabase
-      const userId = user?.id ?? null
+      const userId = user?.id ? user.id : null
       const propertyId = findPropertyId(workspaces, unit.id)
       const unitProperty = findProperty(workspaces, unit.id)
       const unitPaidBefore = previousPayments

@@ -3039,41 +3039,85 @@ function TenancyAgreementCard({ match }: { match: TenantUnitMatch }) {
   useEffect(() => {
     let active = true
 
-    if (!supabase) {
-      return
+    async function fetchTenantAgreement() {
+      if (!supabase) {
+        if (active) {
+          setAgreement(null)
+          setFetchNote(
+            'Demo Mode preview built from your unit record. Your landlord has not sent a live agreement yet.',
+          )
+          setLoading(false)
+        }
+        return
+      }
+
+      setLoading(true)
+      setFetchNote('')
+
+      const byUnit = await supabase
+        .from('tenancy_agreements')
+        .select(TENANT_PORTAL_AGREEMENT_COLUMNS)
+        .eq('unit_id', unit.id)
+        .order('updated_at', { ascending: false })
+        .limit(1)
+
+      if (!active) {
+        return
+      }
+
+      let row = (byUnit.data?.[0] ?? null) as TenancyAgreementRow | null
+      let queryError = byUnit.error?.message ?? null
+
+      if (!row) {
+        const phone = normalizeKenyanPhone(unit.tenantPhone)
+        if (phone) {
+          const byPhone = await supabase
+            .from('tenancy_agreements')
+            .select(TENANT_PORTAL_AGREEMENT_COLUMNS)
+            .eq('tenant_phone', phone)
+            .ilike('unit_label', unit.unitNumber)
+            .order('updated_at', { ascending: false })
+            .limit(1)
+
+          if (!active) {
+            return
+          }
+
+          if (!byPhone.error && byPhone.data?.[0]) {
+            row = byPhone.data[0] as unknown as TenancyAgreementRow
+            queryError = null
+          }
+        }
+      }
+
+      if (!active) {
+        return
+      }
+
+      if (row) {
+        setAgreement(tenancyAgreementFromRow(row))
+        setFetchNote('')
+      } else if (queryError) {
+        setAgreement(null)
+        setFetchNote(
+          'The live agreement could not be loaded right now. Showing a preview of your current unit terms.',
+        )
+      } else {
+        setAgreement(null)
+        setFetchNote(
+          'Your landlord has not sent a live agreement yet. This preview uses your current unit record.',
+        )
+      }
+
+      setLoading(false)
     }
 
-    supabase
-      .from('tenancy_agreements')
-      .select(TENANT_PORTAL_AGREEMENT_COLUMNS)
-      .eq('unit_id', unit.id)
-      .order('updated_at', { ascending: false })
-      .limit(1)
-      .maybeSingle()
-      .then(({ data, error }) => {
-        if (!active) {
-          return
-        }
-
-        if (error) {
-          setFetchNote(
-            'The live agreement could not be loaded right now. Showing a preview of your current unit terms.',
-          )
-        } else if (data) {
-          setAgreement(tenancyAgreementFromRow(data as unknown as TenancyAgreementRow))
-        } else {
-          setFetchNote(
-            'Your landlord has not sent a live agreement yet. This preview uses your current unit record.',
-          )
-        }
-
-        setLoading(false)
-      })
+    void fetchTenantAgreement()
 
     return () => {
       active = false
     }
-  }, [unit.id])
+  }, [unit.id, unit.tenantPhone, unit.unitNumber])
 
   const active = agreement ?? preview
   const isLive = Boolean(agreement)
@@ -3212,84 +3256,6 @@ function TenancyAgreementCard({ match }: { match: TenantUnitMatch }) {
         </div>
       </dl>
 
-      <details className="group mt-md rounded-md border border-border bg-background">
-        <summary className="focus-ring flex min-h-11 cursor-pointer list-none items-center justify-between gap-sm rounded-md px-md py-sm text-label text-text [&::-webkit-details-marker]:hidden">
-          <span>Lease terms &amp; clauses ({active.clauses.length})</span>
-          <ChevronDown
-            className="size-4 shrink-0 text-text-muted transition-transform group-open:rotate-180"
-            aria-hidden="true"
-          />
-        </summary>
-        <div className="border-t border-border px-md py-sm">
-          <dl className="space-y-xs text-caption">
-            <div className="flex items-start justify-between gap-sm">
-              <dt className="text-text-muted">Water</dt>
-              <dd className="max-w-[70%] text-right text-text">{active.waterTerms || '—'}</dd>
-            </div>
-            <div className="flex items-start justify-between gap-sm">
-              <dt className="text-text-muted">KPLC</dt>
-              <dd className="max-w-[70%] text-right text-text">
-                {active.electricityTerms || '—'}
-              </dd>
-            </div>
-            <div className="flex items-start justify-between gap-sm">
-              <dt className="text-text-muted">Garbage</dt>
-              <dd className="max-w-[70%] text-right text-text">{active.garbageTerms || '—'}</dd>
-            </div>
-          </dl>
-          <ol className="mt-sm space-y-xs border-t border-border pt-sm">
-            {active.clauses.map((clause, index) => (
-              <li key={index} className="flex items-start gap-sm text-caption font-normal text-text">
-                <span
-                  aria-hidden="true"
-                  className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-accent-soft font-mono text-[0.6875rem] text-accent-text"
-                >
-                  {index + 1}
-                </span>
-                <span className="min-w-0">{clause}</span>
-              </li>
-            ))}
-          </ol>
-        </div>
-      </details>
-
-      <div className="mt-md">
-        <p className="inline-flex items-center gap-xs text-caption uppercase tracking-wide text-text-muted">
-          <ListChecks className="size-3.5" aria-hidden="true" />
-          Move-in condition checklist
-        </p>
-        <ul className="mt-sm space-y-xs">
-          {active.checklist.map((item) => (
-            <li
-              key={item.key}
-              className="flex flex-wrap items-start justify-between gap-sm rounded-sm border border-border bg-background px-sm py-xs"
-            >
-              <div className="min-w-0">
-                <p className="text-label text-text">{item.label}</p>
-                {item.notes ? (
-                  <p className="text-caption font-normal text-text-muted">{item.notes}</p>
-                ) : null}
-              </div>
-              <StatusBadge tone={conditionTones[item.status]}>
-                {MOVE_IN_CONDITION_LABELS[item.status]}
-              </StatusBadge>
-            </li>
-          ))}
-        </ul>
-        <div className="mt-sm grid grid-cols-2 gap-sm rounded-sm border border-border bg-background p-sm">
-          <div>
-            <p className="text-caption text-text-muted">Opening Water Meter</p>
-            <p className="text-amount text-text">{formatNumber(active.openingWaterReading)} m³</p>
-          </div>
-          <div>
-            <p className="text-caption text-text-muted">Opening KPLC Meter</p>
-            <p className="text-amount text-text">
-              {formatNumber(active.openingElectricityReading)} kWh
-            </p>
-          </div>
-        </div>
-      </div>
-
       {signedNotice ? (
         <p className="mt-md inline-flex items-start gap-xs rounded-sm border border-success/30 bg-success-soft px-sm py-xs text-caption text-success">
           <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
@@ -3405,6 +3371,85 @@ function TenancyAgreementCard({ match }: { match: TenantUnitMatch }) {
           Download Agreement (PDF)
         </button>
       ) : null}
+
+
+      <details className="group mt-md rounded-md border border-border bg-background">
+        <summary className="focus-ring flex min-h-11 cursor-pointer list-none items-center justify-between gap-sm rounded-md px-md py-sm text-label text-text [&::-webkit-details-marker]:hidden">
+          <span>Lease terms &amp; clauses ({active.clauses.length})</span>
+          <ChevronDown
+            className="size-4 shrink-0 text-text-muted transition-transform group-open:rotate-180"
+            aria-hidden="true"
+          />
+        </summary>
+        <div className="border-t border-border px-md py-sm">
+          <dl className="space-y-xs text-caption">
+            <div className="flex items-start justify-between gap-sm">
+              <dt className="text-text-muted">Water</dt>
+              <dd className="max-w-[70%] text-right text-text">{active.waterTerms || '—'}</dd>
+            </div>
+            <div className="flex items-start justify-between gap-sm">
+              <dt className="text-text-muted">KPLC</dt>
+              <dd className="max-w-[70%] text-right text-text">
+                {active.electricityTerms || '—'}
+              </dd>
+            </div>
+            <div className="flex items-start justify-between gap-sm">
+              <dt className="text-text-muted">Garbage</dt>
+              <dd className="max-w-[70%] text-right text-text">{active.garbageTerms || '—'}</dd>
+            </div>
+          </dl>
+          <ol className="mt-sm space-y-xs border-t border-border pt-sm">
+            {active.clauses.map((clause, index) => (
+              <li key={index} className="flex items-start gap-sm text-caption font-normal text-text">
+                <span
+                  aria-hidden="true"
+                  className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-accent-soft font-mono text-[0.6875rem] text-accent-text"
+                >
+                  {index + 1}
+                </span>
+                <span className="min-w-0">{clause}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </details>
+
+      <div className="mt-md">
+        <p className="inline-flex items-center gap-xs text-caption uppercase tracking-wide text-text-muted">
+          <ListChecks className="size-3.5" aria-hidden="true" />
+          Move-in condition checklist
+        </p>
+        <ul className="mt-sm space-y-xs">
+          {active.checklist.map((item) => (
+            <li
+              key={item.key}
+              className="flex flex-wrap items-start justify-between gap-sm rounded-sm border border-border bg-background px-sm py-xs"
+            >
+              <div className="min-w-0">
+                <p className="text-label text-text">{item.label}</p>
+                {item.notes ? (
+                  <p className="text-caption font-normal text-text-muted">{item.notes}</p>
+                ) : null}
+              </div>
+              <StatusBadge tone={conditionTones[item.status]}>
+                {MOVE_IN_CONDITION_LABELS[item.status]}
+              </StatusBadge>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-sm grid grid-cols-2 gap-sm rounded-sm border border-border bg-background p-sm">
+          <div>
+            <p className="text-caption text-text-muted">Opening Water Meter</p>
+            <p className="text-amount text-text">{formatNumber(active.openingWaterReading)} m³</p>
+          </div>
+          <div>
+            <p className="text-caption text-text-muted">Opening KPLC Meter</p>
+            <p className="text-amount text-text">
+              {formatNumber(active.openingElectricityReading)} kWh
+            </p>
+          </div>
+        </div>
+      </div>
 
       {pdfError ? <p className="mt-xs text-caption text-danger">{pdfError}</p> : null}
     </section>
