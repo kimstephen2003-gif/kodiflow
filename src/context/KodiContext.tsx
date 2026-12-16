@@ -20,6 +20,10 @@ import { buildPropertyBilling, buildUnitBilling, isPaymentInCycle } from '../lib
 import { formatDate, formatKes, formatNumber } from '../lib/format'
 import { isValidKenyanPhone, sanitizeText } from '../lib/security'
 import { supabase } from '../lib/supabase'
+import {
+  tenancyAgreementFromRow,
+  type TenancyAgreementRow,
+} from '../lib/tenancyAgreement'
 import { normalizeKenyanPhone } from '../lib/validation'
 import type {
   AddCaretakerStaffInput,
@@ -55,9 +59,11 @@ import type {
   RecordPaymentInput,
   ResetTenantAccountInput,
   Role,
+  SaveTenancyAgreementInput,
   SettlementType,
   SubmitMaintenanceTicketInput,
   SubmitMeterReadingInput,
+  TenancyAgreement,
   Unit,
   UnitBilling,
   UnitStatus,
@@ -116,6 +122,10 @@ export interface KodiContextValue {
   maintenanceTickets: MaintenanceTicket[]
   syncMaintenanceTickets: (tickets: MaintenanceTicket[]) => void
   syncUnitPayments: (payments: Payment[]) => void
+  tenancyAgreements: TenancyAgreement[]
+  getTenancyAgreement: (unitId: string) => TenancyAgreement | undefined
+  loadTenancyAgreement: (unitId: string) => Promise<TenancyAgreement | null>
+  saveTenancyAgreement: (input: SaveTenancyAgreementInput) => Promise<TenancyAgreement>
   submitMaintenanceTicket: (input: SubmitMaintenanceTicketInput) => MaintenanceTicket
   updateMaintenanceTicket: (ticketId: string, input: UpdateMaintenanceTicketInput) => void
   tenantPortal: TenantPortalRequest | null
@@ -1304,6 +1314,7 @@ interface CloudSnapshot {
   caretakerStaff?: CaretakerStaff[]
   caretakerError?: string
   auditLog?: AuditLogEntry[]
+  tenancyAgreements?: TenancyAgreement[]
 }
 
 async function fetchOwnerAccounts(
@@ -1429,6 +1440,8 @@ async function fetchCloudSnapshot(
   let caretakerError: string | null = null
   let auditRows: AuditLogRow[] = []
   let auditLoaded = false
+  let tenancyRows: TenancyAgreementRow[] = []
+  let tenancyLoaded = false
 
   if (propertyIds.length > 0) {
     const [
@@ -1437,6 +1450,7 @@ async function fetchCloudSnapshot(
       expensesResult,
       maintenanceResult,
       auditResult,
+      tenancyResult,
     ] = await Promise.all([
       client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
       client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
@@ -1452,6 +1466,11 @@ async function fetchCloudSnapshot(
         .in('property_id', propertyIds)
         .order('created_at', { ascending: false })
         .limit(500),
+      client
+        .from('tenancy_agreements')
+        .select('*')
+        .in('property_id', propertyIds)
+        .order('updated_at', { ascending: false }),
     ])
 
     if (unitsResult.error) {
@@ -1493,6 +1512,11 @@ async function fetchCloudSnapshot(
       auditRows = (auditResult.data ?? []) as AuditLogRow[]
       auditLoaded = true
     }
+
+    if (!tenancyResult.error) {
+      tenancyRows = (tenancyResult.data ?? []) as TenancyAgreementRow[]
+      tenancyLoaded = true
+    }
   }
 
   return {
@@ -1505,6 +1529,9 @@ async function fetchCloudSnapshot(
     caretakerStaff: caretakerLoaded ? caretakerRows.map(rowToCaretakerStaff) : undefined,
     caretakerError: caretakerError ?? undefined,
     auditLog: auditLoaded ? auditRows.map(rowToAuditLog) : undefined,
+    tenancyAgreements: tenancyLoaded
+      ? tenancyRows.map(tenancyAgreementFromRow)
+      : undefined,
   }
 }
 
@@ -1590,6 +1617,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>(
     () => readStoredMaintenanceTickets() ?? INITIAL_MAINTENANCE_TICKETS,
   )
+  const [tenancyAgreements, setTenancyAgreements] = useState<TenancyAgreement[]>([])
   const [caretakerStaff, setCaretakerStaff] = useState<CaretakerStaff[]>([])
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([])
   const [caretakerSessionState, setCaretakerSessionState] = useState<
@@ -1884,6 +1912,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setMaintenanceTickets(
       clearedPortfolioRef.current ? [] : INITIAL_MAINTENANCE_TICKETS,
     )
+    setTenancyAgreements([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -1944,6 +1973,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           setPayments([])
           setExpenses([])
           setMaintenanceTickets([])
+          setTenancyAgreements([])
           setCaretakerStaff([])
           setAuditLog([])
           setOpeningArrears({})
@@ -1959,6 +1989,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
         if (snapshot.maintenanceTickets) {
           setMaintenanceTickets(snapshot.maintenanceTickets)
+        }
+
+        if (snapshot.tenancyAgreements) {
+          setTenancyAgreements(snapshot.tenancyAgreements)
         }
 
         if (snapshot.caretakerStaff) {
@@ -2853,6 +2887,169 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       resetToDemoData()
     }
   }, [resetToDemoData, user])
+
+  const getTenancyAgreement = useCallback(
+    (unitId: string) =>
+      tenancyAgreements.find((agreement) => agreement.unitId === unitId),
+    [tenancyAgreements],
+  )
+
+  const loadTenancyAgreement = useCallback(
+    async (unitId: string): Promise<TenancyAgreement | null> => {
+      const local =
+        tenancyAgreements.find((agreement) => agreement.unitId === unitId) ?? null
+
+      if (!supabase || !user) {
+        return local
+      }
+
+      const { data, error } = await supabase
+        .from('tenancy_agreements')
+        .select('*')
+        .eq('unit_id', unitId)
+        .maybeSingle()
+
+      if (error) {
+        throw new Error(error.message)
+      }
+
+      if (!data) {
+        return local
+      }
+
+      const agreement = tenancyAgreementFromRow(data as TenancyAgreementRow)
+
+      setTenancyAgreements((current) => [
+        ...current.filter((entry) => entry.unitId !== unitId),
+        agreement,
+      ])
+
+      return agreement
+    },
+    [tenancyAgreements, user],
+  )
+
+  const saveTenancyAgreement = useCallback(
+    async (input: SaveTenancyAgreementInput): Promise<TenancyAgreement> => {
+      const unit = findUnit(workspaces, input.unitId)
+
+      if (!unit) {
+        throw new Error('Unit not found.')
+      }
+
+      const property = findProperty(workspaces, input.unitId)
+      const workspace = workspaces.find((entry) =>
+        entry.properties.some((candidate) => candidate.id === property?.id),
+      )
+      const existing = tenancyAgreements.find(
+        (agreement) => agreement.unitId === input.unitId,
+      )
+      const now = new Date().toISOString()
+      const keepsSignature = existing?.status === 'signed'
+      const next: TenancyAgreement = {
+        id: existing?.id ?? createUuid(),
+        unitId: unit.id,
+        propertyId: property?.id ?? activeProperty.id,
+        userId: user?.id ?? existing?.userId ?? null,
+        propertyName: property?.name ?? activeProperty.name,
+        unitLabel: unit.unitNumber,
+        landlordName: workspace?.ownerName || activeWorkspace.ownerName,
+        tenantName: unit.tenantName ?? existing?.tenantName ?? '',
+        tenantPhone: unit.tenantPhone ?? existing?.tenantPhone ?? '',
+        leaseStartDate: input.leaseStartDate,
+        leaseType: input.leaseType,
+        noticePeriodDays: Math.max(0, Math.round(input.noticePeriodDays)),
+        monthlyRent: Math.max(0, input.monthlyRent),
+        securityDeposit: Math.max(0, input.securityDeposit),
+        waterTerms: input.waterTerms.trim(),
+        electricityTerms: input.electricityTerms.trim(),
+        garbageTerms: input.garbageTerms.trim(),
+        clauses: input.clauses.map((clause) => clause.trim()).filter(Boolean),
+        checklist: input.checklist,
+        openingWaterReading: Math.max(0, input.openingWaterReading),
+        openingElectricityReading: Math.max(0, input.openingElectricityReading),
+        status: keepsSignature ? 'signed' : 'pending_signature',
+        signatureName: keepsSignature ? (existing?.signatureName ?? null) : null,
+        tenantIdNumber: keepsSignature ? (existing?.tenantIdNumber ?? null) : null,
+        signedAt: keepsSignature ? (existing?.signedAt ?? null) : null,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      let saved = next
+
+      if (supabase && user) {
+        const { data, error } = await supabase
+          .from('tenancy_agreements')
+          .upsert(
+            {
+              id: next.id,
+              user_id: user.id,
+              property_id: next.propertyId || null,
+              unit_id: next.unitId,
+              property_name: next.propertyName,
+              unit_label: next.unitLabel,
+              landlord_name: next.landlordName,
+              tenant_name: next.tenantName,
+              tenant_phone: next.tenantPhone,
+              lease_start_date: next.leaseStartDate || null,
+              lease_type: next.leaseType,
+              notice_period_days: next.noticePeriodDays,
+              monthly_rent: next.monthlyRent,
+              security_deposit: next.securityDeposit,
+              water_terms: next.waterTerms,
+              electricity_terms: next.electricityTerms,
+              garbage_terms: next.garbageTerms,
+              clauses: next.clauses,
+              checklist: next.checklist,
+              opening_water_reading: next.openingWaterReading,
+              opening_electricity_reading: next.openingElectricityReading,
+              status: next.status,
+              signature_name: next.signatureName,
+              tenant_id_number: next.tenantIdNumber,
+              signed_at: next.signedAt,
+            },
+            { onConflict: 'unit_id' },
+          )
+          .select('*')
+          .maybeSingle()
+
+        if (error) {
+          throw new Error(`Tenancy agreement could not be saved: ${error.message}`)
+        }
+
+        if (data) {
+          saved = tenancyAgreementFromRow(data as TenancyAgreementRow)
+        }
+      }
+
+      setTenancyAgreements((current) => [
+        ...current.filter((agreement) => agreement.unitId !== saved.unitId),
+        saved,
+      ])
+
+      logAudit({
+        buildingId: saved.propertyId || activeProperty.id,
+        unitId: saved.unitId,
+        unitCode: saved.unitLabel,
+        actionType: 'unit_update',
+        summary:
+          saved.status === 'signed'
+            ? `Tenancy agreement for Unit ${saved.unitLabel} updated; the tenant signature was preserved.`
+            : `Tenancy agreement for Unit ${saved.unitLabel} saved and sent to the tenant for signature.`,
+      })
+
+      return saved
+    },
+    [
+      activeProperty.id,
+      activeProperty.name,
+      activeWorkspace.ownerName,
+      logAudit,
+      tenancyAgreements,
+      user,
+      workspaces,
+    ],
+  )
 
   const openReceipt = useCallback((paymentId: string) => {
     setReceiptPaymentId(paymentId)
@@ -4979,6 +5176,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setPayments([])
     setExpenses([])
     setMaintenanceTickets([])
+    setTenancyAgreements([])
     setOpeningArrears({})
     setActiveWorkspaceId('')
     setActivePropertyId('')
@@ -5024,6 +5222,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setPayments([])
       setExpenses([])
       setMaintenanceTickets([])
+      setTenancyAgreements([])
       setCaretakerStaff([])
       setAuditLog([])
       setCaretakerSessionState(null)
@@ -5109,6 +5308,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setPayments([])
     setExpenses([])
     setMaintenanceTickets([])
+    setTenancyAgreements([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -5157,6 +5357,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     maintenanceTickets,
     syncMaintenanceTickets,
     syncUnitPayments,
+    tenancyAgreements,
+    getTenancyAgreement,
+    loadTenancyAgreement,
+    saveTenancyAgreement,
     submitMaintenanceTicket,
     updateMaintenanceTicket,
     tenantPortal,
@@ -5225,3 +5429,4 @@ export function useKodi(): KodiContextValue {
 
   return context
 }
+

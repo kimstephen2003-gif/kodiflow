@@ -477,6 +477,79 @@ export interface AddExpenseInput {
   receiptAttached?: boolean
 }
 
+export type TenancyAgreementStatus = 'draft' | 'pending_signature' | 'signed'
+export type TenancyLeaseType = 'month-to-month' | '12-months'
+export type MoveInConditionStatus = 'good' | 'minor_wear' | 'needs_repair'
+
+export interface TenancyChecklistItem {
+  key: string
+  label: string
+  status: MoveInConditionStatus
+  notes: string
+}
+
+export interface TenancyAgreement {
+  id: string
+  unitId: string
+  propertyId: string
+  userId: string | null
+  propertyName: string
+  unitLabel: string
+  landlordName: string
+  tenantName: string
+  tenantPhone: string
+  leaseStartDate: string
+  leaseType: TenancyLeaseType
+  noticePeriodDays: number
+  monthlyRent: number
+  securityDeposit: number
+  waterTerms: string
+  electricityTerms: string
+  garbageTerms: string
+  clauses: string[]
+  checklist: TenancyChecklistItem[]
+  openingWaterReading: number
+  openingElectricityReading: number
+  status: TenancyAgreementStatus
+  signatureName: string | null
+  tenantIdNumber: string | null
+  signedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SaveTenancyAgreementInput {
+  unitId: string
+  leaseStartDate: string
+  leaseType: TenancyLeaseType
+  noticePeriodDays: number
+  monthlyRent: number
+  securityDeposit: number
+  waterTerms: string
+  electricityTerms: string
+  garbageTerms: string
+  clauses: string[]
+  checklist: TenancyChecklistItem[]
+  openingWaterReading: number
+  openingElectricityReading: number
+}
+
+export const MOVE_IN_CHECKLIST_LABELS: { key: string; label: string }[] = [
+  { key: 'walls_paint', label: 'Walls & Paint' },
+  { key: 'doors_locks_keys', label: 'Doors, Locks & Keys' },
+  { key: 'windows_glass', label: 'Windows & Glass' },
+  { key: 'plumbing_taps_drainage', label: 'Plumbing, Taps & Drainage' },
+  { key: 'electrical_sockets_lighting', label: 'Electrical Sockets & Lighting' },
+  { key: 'kitchen_sink_fittings', label: 'Kitchen Sink & Fittings' },
+  { key: 'bathroom_shower', label: 'Bathroom & Shower' },
+]
+
+export const MOVE_IN_CONDITION_LABELS: Record<MoveInConditionStatus, string> = {
+  good: 'Good',
+  minor_wear: 'Minor Wear',
+  needs_repair: 'Needs Repair',
+}
+
 export function formatBuildingPhysicalAddress(
   building: Pick<
     Property,

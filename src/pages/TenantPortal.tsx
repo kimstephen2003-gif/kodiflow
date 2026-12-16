@@ -15,14 +15,17 @@ import {
   CalendarDays,
   Camera,
   CheckCircle2,
+  ChevronDown,
   Clock,
   CreditCard,
   Download,
   Droplets,
   Eye,
   EyeOff,
+  FilePenLine,
   HelpCircle,
   KeyRound,
+  ListChecks,
   Loader2,
   Lock,
   LogOut,
@@ -49,6 +52,13 @@ import {
   receiptFileName,
   type ReceiptExportFormat,
 } from '../lib/receiptExport'
+import {
+  TENANT_PORTAL_AGREEMENT_COLUMNS,
+  buildTenancyDraft,
+  downloadTenancyAgreementPdf,
+  tenancyAgreementFromRow,
+  type TenancyAgreementRow,
+} from '../lib/tenancyAgreement'
 import { supabase } from '../lib/supabase'
 import {
   checkRateLimit,
@@ -65,11 +75,14 @@ import {
 } from '../lib/validation'
 import {
   MAINTENANCE_CATEGORY_LABELS,
+  MOVE_IN_CONDITION_LABELS,
   formatBuildingPhysicalAddress,
   type MaintenanceCategory,
   type MaintenanceStatus,
   type MaintenanceTicket,
+  type MoveInConditionStatus,
   type Property,
+  type TenancyAgreement,
   type TenantAccountSession,
   type Unit,
   type UnitBilling,
@@ -618,6 +631,10 @@ export function TenantPortal() {
             <div className="mt-lg grid gap-lg lg:grid-cols-12">
               <div className="space-y-lg lg:col-span-7">
                 <UnitSummaryCard match={selectedMatch} billing={billing} />
+                <TenancyAgreementCard
+                  key={`tenancy-${selectedMatch.unit.id}`}
+                  match={selectedMatch}
+                />
                 <StatementCard billing={billing} />
                 <ReceiptHistory
                   unitId={selectedMatch.unit.id}
@@ -2988,6 +3005,411 @@ function TenantRepairTicket({ ticket }: { ticket: MaintenanceTicket }) {
 /* ------------------------------------------------------------------ */
 /* One-tap receipt export (hidden render target)                       */
 /* ------------------------------------------------------------------ */
+
+const conditionTones: Record<
+  MoveInConditionStatus,
+  'success' | 'warning' | 'danger'
+> = {
+  good: 'success',
+  minor_wear: 'warning',
+  needs_repair: 'danger',
+}
+
+function TenancyAgreementCard({ match }: { match: TenantUnitMatch }) {
+  const { unit, property, workspace } = match
+  const preview = useMemo(
+    () => buildTenancyDraft(unit, property, workspace),
+    [unit, property, workspace],
+  )
+  const [agreement, setAgreement] = useState<TenancyAgreement | null>(null)
+  const [loading, setLoading] = useState(Boolean(supabase))
+  const [fetchNote, setFetchNote] = useState(() =>
+    supabase
+      ? ''
+      : 'Demo Mode preview built from your unit record. Your landlord has not sent a live agreement yet.',
+  )
+  const [signatureName, setSignatureName] = useState('')
+  const [idNumber, setIdNumber] = useState('')
+  const [signing, setSigning] = useState(false)
+  const [signError, setSignError] = useState('')
+  const [signedNotice, setSignedNotice] = useState('')
+  const [pdfBusy, setPdfBusy] = useState(false)
+  const [pdfError, setPdfError] = useState('')
+
+  useEffect(() => {
+    let active = true
+
+    if (!supabase) {
+      return
+    }
+
+    supabase
+      .from('tenancy_agreements')
+      .select(TENANT_PORTAL_AGREEMENT_COLUMNS)
+      .eq('unit_id', unit.id)
+      .order('updated_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!active) {
+          return
+        }
+
+        if (error) {
+          setFetchNote(
+            'The live agreement could not be loaded right now. Showing a preview of your current unit terms.',
+          )
+        } else if (data) {
+          setAgreement(tenancyAgreementFromRow(data as unknown as TenancyAgreementRow))
+        } else {
+          setFetchNote(
+            'Your landlord has not sent a live agreement yet. This preview uses your current unit record.',
+          )
+        }
+
+        setLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [unit.id])
+
+  const active = agreement ?? preview
+  const isLive = Boolean(agreement)
+  const isSigned = active.status === 'signed'
+
+  async function handleSign() {
+    if (!supabase || !agreement) {
+      return
+    }
+
+    const name = signatureName.trim()
+
+    if (name.length < 3) {
+      setSignError('Type your full legal name exactly as it should appear on the agreement.')
+      return
+    }
+
+    setSigning(true)
+    setSignError('')
+
+    try {
+      const { data, error } = await supabase.rpc('sign_tenancy_agreement', {
+        p_agreement_id: agreement.id,
+        p_unit_id: unit.id,
+        p_signature_name: name,
+        p_tenant_id_number: idNumber.trim() || null,
+      })
+
+      if (error) {
+        setSignError(error.message)
+        return
+      }
+
+      const result = (data ?? {}) as {
+        signature_name?: string
+        signed_at?: string
+      }
+
+      setAgreement({
+        ...agreement,
+        status: 'signed',
+        signatureName: result.signature_name ?? name,
+        signedAt: result.signed_at ?? new Date().toISOString(),
+        tenantIdNumber: idNumber.trim() || agreement.tenantIdNumber,
+      })
+      setSignedNotice(
+        'Agreement signed. Your landlord sees it immediately and you can download your copy below.',
+      )
+      setSignatureName('')
+      setIdNumber('')
+    } catch (error) {
+      setSignError(
+        error instanceof Error ? error.message : 'Could not sign the agreement. Try again.',
+      )
+    } finally {
+      setSigning(false)
+    }
+  }
+
+  async function handleDownload() {
+    setPdfBusy(true)
+    setPdfError('')
+
+    try {
+      await downloadTenancyAgreementPdf(active, formatBuildingPhysicalAddress(property))
+    } catch (error) {
+      setPdfError(
+        error instanceof Error ? error.message : 'Could not generate the agreement PDF.',
+      )
+    } finally {
+      setPdfBusy(false)
+    }
+  }
+
+  return (
+    <section
+      aria-labelledby={`tenancy-card-${unit.id}`}
+      className="pulse-box rounded-lg border border-border bg-surface p-lg shadow-card"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-sm">
+        <div className="flex items-center gap-sm">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent-text">
+            <FilePenLine className="size-4" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-caption uppercase tracking-wide text-accent">Tenancy</p>
+            <h2 id={`tenancy-card-${unit.id}`} className="text-label text-primary">
+              Tenancy Agreement & Move-In Checklist
+            </h2>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-xs">
+          {loading ? (
+            <span className="inline-flex items-center gap-xs text-caption text-text-muted">
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              Loading
+            </span>
+          ) : null}
+          <StatusBadge tone={isSigned ? 'success' : isLive ? 'warning' : 'neutral'}>
+            {isSigned ? (
+              <>
+                <BadgeCheck className="size-3" aria-hidden="true" />
+                Signed
+              </>
+            ) : isLive ? (
+              'Awaiting Signature'
+            ) : (
+              'Preview'
+            )}
+          </StatusBadge>
+        </div>
+      </div>
+
+      {fetchNote ? (
+        <p className="mt-sm rounded-sm border border-border bg-background px-sm py-xs text-caption font-normal text-text-muted">
+          {fetchNote}
+        </p>
+      ) : null}
+
+      <dl className="mt-md grid grid-cols-2 gap-sm rounded-md border border-border bg-background p-md text-caption">
+        <div className="min-w-0">
+          <dt className="text-text-muted">Monthly Rent</dt>
+          <dd className="mt-xs text-amount text-text">{formatKes(active.monthlyRent)}</dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-text-muted">Security Deposit</dt>
+          <dd className="mt-xs text-amount text-text">{formatKes(active.securityDeposit)}</dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-text-muted">Lease Start</dt>
+          <dd className="mt-xs text-label text-text">{formatDate(active.leaseStartDate)}</dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-text-muted">Notice Period</dt>
+          <dd className="mt-xs text-label text-text">{active.noticePeriodDays} days</dd>
+        </div>
+      </dl>
+
+      <details className="group mt-md rounded-md border border-border bg-background">
+        <summary className="focus-ring flex min-h-11 cursor-pointer list-none items-center justify-between gap-sm rounded-md px-md py-sm text-label text-text [&::-webkit-details-marker]:hidden">
+          <span>Lease terms &amp; clauses ({active.clauses.length})</span>
+          <ChevronDown
+            className="size-4 shrink-0 text-text-muted transition-transform group-open:rotate-180"
+            aria-hidden="true"
+          />
+        </summary>
+        <div className="border-t border-border px-md py-sm">
+          <dl className="space-y-xs text-caption">
+            <div className="flex items-start justify-between gap-sm">
+              <dt className="text-text-muted">Water</dt>
+              <dd className="max-w-[70%] text-right text-text">{active.waterTerms || '—'}</dd>
+            </div>
+            <div className="flex items-start justify-between gap-sm">
+              <dt className="text-text-muted">KPLC</dt>
+              <dd className="max-w-[70%] text-right text-text">
+                {active.electricityTerms || '—'}
+              </dd>
+            </div>
+            <div className="flex items-start justify-between gap-sm">
+              <dt className="text-text-muted">Garbage</dt>
+              <dd className="max-w-[70%] text-right text-text">{active.garbageTerms || '—'}</dd>
+            </div>
+          </dl>
+          <ol className="mt-sm space-y-xs border-t border-border pt-sm">
+            {active.clauses.map((clause, index) => (
+              <li key={index} className="flex items-start gap-sm text-caption font-normal text-text">
+                <span
+                  aria-hidden="true"
+                  className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-accent-soft font-mono text-[0.6875rem] text-accent-text"
+                >
+                  {index + 1}
+                </span>
+                <span className="min-w-0">{clause}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </details>
+
+      <div className="mt-md">
+        <p className="inline-flex items-center gap-xs text-caption uppercase tracking-wide text-text-muted">
+          <ListChecks className="size-3.5" aria-hidden="true" />
+          Move-in condition checklist
+        </p>
+        <ul className="mt-sm space-y-xs">
+          {active.checklist.map((item) => (
+            <li
+              key={item.key}
+              className="flex flex-wrap items-start justify-between gap-sm rounded-sm border border-border bg-background px-sm py-xs"
+            >
+              <div className="min-w-0">
+                <p className="text-label text-text">{item.label}</p>
+                {item.notes ? (
+                  <p className="text-caption font-normal text-text-muted">{item.notes}</p>
+                ) : null}
+              </div>
+              <StatusBadge tone={conditionTones[item.status]}>
+                {MOVE_IN_CONDITION_LABELS[item.status]}
+              </StatusBadge>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-sm grid grid-cols-2 gap-sm rounded-sm border border-border bg-background p-sm">
+          <div>
+            <p className="text-caption text-text-muted">Opening Water Meter</p>
+            <p className="text-amount text-text">{formatNumber(active.openingWaterReading)} m³</p>
+          </div>
+          <div>
+            <p className="text-caption text-text-muted">Opening KPLC Meter</p>
+            <p className="text-amount text-text">
+              {formatNumber(active.openingElectricityReading)} kWh
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {signedNotice ? (
+        <p className="mt-md inline-flex items-start gap-xs rounded-sm border border-success/30 bg-success-soft px-sm py-xs text-caption text-success">
+          <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          {signedNotice}
+        </p>
+      ) : null}
+
+      {isSigned ? (
+        <div className="mt-md rounded-md border border-success/30 bg-success-soft p-md">
+          <p className="inline-flex items-center gap-xs text-label text-success">
+            <BadgeCheck className="size-4" aria-hidden="true" />
+            Signed
+          </p>
+          <p className="mt-xs text-caption font-normal text-text">
+            Signed by <span className="font-semibold">{active.signatureName}</span>
+            {active.signedAt
+              ? ` on ${formatDate(active.signedAt)} at ${new Date(
+                  active.signedAt,
+                ).toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' })}`
+              : ''}
+          </p>
+          <button
+            type="button"
+            onClick={() => void handleDownload()}
+            disabled={pdfBusy}
+            className="focus-ring mt-sm inline-flex min-h-11 w-full items-center justify-center gap-sm rounded-md bg-primary px-md py-sm text-label font-semibold text-primary-contrast shadow-card hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)] sm:w-auto"
+          >
+            {pdfBusy ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="size-4" aria-hidden="true" />
+            )}
+            Download Signed Agreement (PDF)
+          </button>
+        </div>
+      ) : isLive ? (
+        <div className="mt-md rounded-md border border-warning/40 bg-warning-soft p-md">
+          <p className="text-label text-text">Acknowledge &amp; sign</p>
+          <p className="mt-xs text-caption font-normal text-text-muted">
+            Review the lease terms and move-in checklist above. Type your full legal
+            name to sign; your National ID is optional.
+          </p>
+          <div className="mt-sm grid gap-sm sm:grid-cols-2">
+            <div>
+              <label htmlFor={`tenancy-signature-${unit.id}`} className="text-caption text-text-muted">
+                Full Legal Name
+              </label>
+              <input
+                id={`tenancy-signature-${unit.id}`}
+                value={signatureName}
+                onChange={(event) => {
+                  setSignatureName(event.target.value)
+                  setSignError('')
+                }}
+                maxLength={80}
+                placeholder="e.g. Jane Wanjiku Kamau"
+                aria-invalid={Boolean(signError)}
+                className={`${inputClass(Boolean(signError))} mt-xs`}
+              />
+            </div>
+            <div>
+              <label htmlFor={`tenancy-id-${unit.id}`} className="text-caption text-text-muted">
+                National ID (optional)
+              </label>
+              <input
+                id={`tenancy-id-${unit.id}`}
+                value={idNumber}
+                onChange={(event) =>
+                  setIdNumber(
+                    event.target.value.replace(/[^0-9A-Za-z]/g, '').slice(0, 16),
+                  )
+                }
+                inputMode="numeric"
+                placeholder="e.g. 12345678"
+                className={`${inputClass()} mt-xs font-mono`}
+              />
+            </div>
+          </div>
+          {signError ? <p className="mt-xs text-caption text-danger">{signError}</p> : null}
+          <button
+            type="button"
+            onClick={() => void handleSign()}
+            disabled={signing}
+            className="focus-ring mt-sm inline-flex min-h-11 w-full items-center justify-center gap-sm rounded-md bg-primary px-md py-sm text-label font-semibold text-primary-contrast shadow-card hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+          >
+            {signing ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Send className="size-4" aria-hidden="true" />
+            )}
+            {signing ? 'Signing…' : 'Sign & Acknowledge Agreement'}
+          </button>
+        </div>
+      ) : (
+        <p className="mt-md rounded-md border border-dashed border-border bg-background px-md py-sm text-caption font-normal text-text-muted">
+          This is a preview. The acknowledgment and signature box appears once your
+          landlord sends the live agreement.
+        </p>
+      )}
+
+      {!isSigned && isLive ? (
+        <button
+          type="button"
+          onClick={() => void handleDownload()}
+          disabled={pdfBusy}
+          className="focus-ring mt-sm inline-flex min-h-11 items-center justify-center gap-sm rounded-md border border-border bg-surface px-md py-sm text-label text-text hover:border-accent hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+        >
+          {pdfBusy ? (
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Download className="size-4" aria-hidden="true" />
+          )}
+          Download Agreement (PDF)
+        </button>
+      ) : null}
+
+      {pdfError ? <p className="mt-xs text-caption text-danger">{pdfError}</p> : null}
+    </section>
+  )
+}
 
 function ReceiptExport({
   property,

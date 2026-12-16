@@ -26,6 +26,7 @@ import {
   Download,
   Droplets,
   Eye,
+  FilePenLine,
   Gauge,
   KeyRound,
   Landmark,
@@ -72,6 +73,7 @@ import { RapidMeterSheetModal } from '../components/RapidMeterSheetModal'
 import { ScrollReveal, TiltSpotlightCard } from '../components/MotionPrimitives'
 import { SmsReconcilerModal } from '../components/SmsReconcilerModal'
 import { StatusBadge, type BadgeTone } from '../components/StatusBadge'
+import { TenancyAgreementModal } from '../components/TenancyAgreementModal'
 import { UnitFormModal } from '../components/UnitFormModal'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber, getInitials } from '../lib/format'
@@ -3972,6 +3974,7 @@ interface CompactUnitStatusCardProps {
   onFollowUp: (billing: UnitBilling) => void
   onSendReminder: (billing: UnitBilling) => void
   onViewReceipt: (billing: UnitBilling) => void
+  onTenancy: (billing: UnitBilling) => void
   onAddUnit: () => void
   onBulkAdd: () => void
   onOpenLedger: () => void
@@ -3988,6 +3991,7 @@ function CompactUnitStatusCard({
   onFollowUp,
   onSendReminder,
   onViewReceipt,
+  onTenancy,
   onAddUnit,
   onBulkAdd,
   onOpenLedger,
@@ -4171,6 +4175,12 @@ function CompactUnitStatusCard({
                           <Send className="size-3.5" aria-hidden="true" />
                         </TableIconButton>
                         <TableIconButton
+                          label={`Tenancy & checklist for unit ${billing.unit.unitNumber}`}
+                          onClick={() => onTenancy(billing)}
+                        >
+                          <FilePenLine className="size-3.5" aria-hidden="true" />
+                        </TableIconButton>
+                        <TableIconButton
                           label={`Follow up on unit ${billing.unit.unitNumber}`}
                           onClick={() => onFollowUp(billing)}
                         >
@@ -4256,6 +4266,7 @@ export function LandlordDashboard() {
     open: false,
     unitId: null,
   })
+  const [tenancyUnitId, setTenancyUnitId] = useState<string | null>(null)
   const [billingCycleOpen, setBillingCycleOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [statementPrintOpen, setStatementPrintOpen] = useState(false)
@@ -5232,6 +5243,7 @@ export function LandlordDashboard() {
             onFollowUp={handleFollowUp}
             onSendReminder={() => setRemindersOpen(true)}
             onViewReceipt={handleViewReceipt}
+            onTenancy={(billing) => setTenancyUnitId(billing.unit.id)}
             onAddUnit={() => setUnitModal({ open: true, unitId: null })}
             onBulkAdd={() => setBulkUnitsOpen(true)}
             onOpenLedger={() => setLedgerOpen(true)}
@@ -5787,6 +5799,16 @@ export function LandlordDashboard() {
                                   {isOccupied || unit.tenantName ? 'Edit' : 'Assign Tenant'}
                                 </button>
                               </span>
+                              <span onClick={(event) => event.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  onClick={() => setTenancyUnitId(unit.id)}
+                                  className="focus-ring inline-flex items-center gap-xs rounded-full border border-border bg-surface px-sm py-xs text-caption text-text-muted hover:border-accent/60 hover:bg-surface-subtle hover:text-text"
+                                >
+                                  <FilePenLine className="size-3.5" aria-hidden="true" />
+                                  Tenancy
+                                </button>
+                              </span>
                               {isOccupied ? null : (
                                 <span onClick={(event) => event.stopPropagation()}>
                                   <ConfirmDeleteButton
@@ -5967,6 +5989,13 @@ export function LandlordDashboard() {
             key={`unit-form-modal-${unitModal.unitId ?? 'new'}`}
             unitId={unitModal.unitId}
             onClose={() => setUnitModal({ open: false, unitId: null })}
+          />
+        ) : null}
+        {tenancyUnitId ? (
+          <TenancyAgreementModal
+            key={`tenancy-modal-${tenancyUnitId}`}
+            unitId={tenancyUnitId}
+            onClose={() => setTenancyUnitId(null)}
           />
         ) : null}
         {billingCycleOpen ? (

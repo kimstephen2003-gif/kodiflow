@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   Copy,
+  FilePenLine,
   LogOut,
   MessageCircle,
   Pencil,
@@ -18,6 +19,7 @@ import { MagneticButton } from './MotionPrimitives'
 import { MeterPhotoLightbox } from './MeterPhotoLightbox'
 import { ReceiptPrintModal } from './ReceiptPrintModal'
 import { StatusBadge } from './StatusBadge'
+import { TenancyAgreementModal } from './TenancyAgreementModal'
 import { UnitFormModal } from './UnitFormModal'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
@@ -100,6 +102,7 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
   const [copyError, setCopyError] = useState('')
   const [unitFormOpen, setUnitFormOpen] = useState(false)
   const [receiptOpen, setReceiptOpen] = useState(false)
+  const [tenancyOpen, setTenancyOpen] = useState(false)
   const [meterPhoto, setMeterPhoto] = useState<{
     photo: MeterPhotoProof
     label: string
@@ -109,14 +112,20 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !unitFormOpen && !receiptOpen && !meterPhoto) {
+      if (
+        event.key === 'Escape' &&
+        !unitFormOpen &&
+        !receiptOpen &&
+        !tenancyOpen &&
+        !meterPhoto
+      ) {
         onClose()
       }
     }
 
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [meterPhoto, onClose, receiptOpen, unitFormOpen])
+  }, [meterPhoto, onClose, receiptOpen, tenancyOpen, unitFormOpen])
 
   const billing = getUnitBilling(unitId)
 
@@ -694,6 +703,27 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
             </div>
           </section>
 
+          <section aria-labelledby="tenancy-agreement">
+            <h3 id="tenancy-agreement" className="text-label text-primary">
+              Tenancy & move-in
+            </h3>
+            <div className="pulse-box mt-sm space-y-sm rounded-md border border-border bg-background p-md">
+              <p className="text-caption font-normal text-text-muted">
+                Prepare the digital tenancy agreement, record the move-in condition
+                checklist and opening meter readings, then send it to the tenant for
+                signature.
+              </p>
+              <button
+                type="button"
+                onClick={() => setTenancyOpen(true)}
+                className="focus-ring inline-flex min-h-11 w-full items-center justify-center gap-sm rounded-md border border-accent/50 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
+              >
+                <FilePenLine className="size-4" aria-hidden="true" />
+                Tenancy & Checklist
+              </button>
+            </div>
+          </section>
+
           <section aria-labelledby="whatsapp-receipt">
             <div className="flex items-center justify-between gap-sm">
               <h3 id="whatsapp-receipt" className="text-label text-primary">
@@ -779,6 +809,13 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
             key={`receipt-${unit.id}`}
             unitId={unit.id}
             onClose={() => setReceiptOpen(false)}
+          />
+        ) : null}
+        {tenancyOpen ? (
+          <TenancyAgreementModal
+            key={`tenancy-${unit.id}`}
+            unitId={unit.id}
+            onClose={() => setTenancyOpen(false)}
           />
         ) : null}
         {meterPhoto ? (
