@@ -63,6 +63,7 @@ import { Breathing, fading } from '../components/AttentionSeekers'
 import { AddPropertyModal } from '../components/AddPropertyModal'
 import { AuditTrailModal } from '../components/AuditTrailModal'
 import { BillingCycleModal } from '../components/BillingCycleModal'
+import { BulkMeterReadingsSection } from '../components/BulkMeterReadingsSection'
 import { Button } from '../components/Button'
 import { ConfirmDeleteButton } from '../components/ConfirmDeleteButton'
 import { DataBackupCard } from '../components/DataBackupCard'
@@ -5637,6 +5638,7 @@ export function LandlordDashboard() {
               onAction={() => setBillingCycleOpen(true)}
             />
           </div>
+          <BulkMeterReadingsSection />
           <MonthEndRolloverCard />
           <UtilityReconciliationCard
             key={`utility-reconciliation-${activeProperty.id}-${activeProperty.currentBillingPeriod}`}

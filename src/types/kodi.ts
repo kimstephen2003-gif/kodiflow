@@ -527,6 +527,53 @@ export interface SavePropertyExpenseInput {
   notes?: string
 }
 
+export interface UnitMeterReading {
+  id: string
+  userId: string | null
+  propertyId: string | null
+  unitId: string
+  billingPeriod: string
+  utilityType: UtilityType
+  previousReading: number
+  currentReading: number
+  unitsConsumed: number
+  ratePerUnit: number
+  totalCharge: number
+  readingDate: string
+  photoStoragePath: string
+  photoUrl: string
+  notes: string
+  appliedToBill: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SaveUnitMeterReadingInput {
+  id?: string
+  unitId: string
+  billingPeriod: string
+  utilityType: UtilityType
+  previousReading: number
+  currentReading: number
+  ratePerUnit: number
+  readingDate: string
+  photoStoragePath?: string
+  photoUrl?: string
+  notes?: string
+  overrideNote?: string
+}
+
+export interface MeterReadingSaveFailure {
+  unitId: string
+  message: string
+}
+
+export interface MeterReadingSaveResult {
+  saved: UnitMeterReading[]
+  failed: MeterReadingSaveFailure[]
+  syncedUnitIds: string[]
+}
+
 export type TenancyAgreementStatus = 'draft' | 'pending_signature' | 'signed'
 export type TenancyLeaseType = 'month-to-month' | '12-months'
 export type MoveInConditionStatus = 'good' | 'minor_wear' | 'needs_repair'

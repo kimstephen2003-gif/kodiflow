@@ -25,7 +25,16 @@ export interface CompressedUnitPhoto {
   mimeType: string
 }
 
-function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string): Promise<Blob> {
+export interface CompressUnitPhotoOptions {
+  maxEdge?: number
+  quality?: number
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality: number,
+): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
@@ -36,13 +45,19 @@ function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string): Promise<Blob
         }
       },
       mimeType,
-      UNIT_PHOTO_QUALITY,
+      quality,
     )
   })
 }
 
-// Client-side resize to at most 1280px wide, preferring WebP.
-export function compressUnitPhoto(file: File): Promise<CompressedUnitPhoto> {
+// Client-side resize to at most 1280px wide, preferring WebP. Meter photos
+// pass maxEdge so the longest edge is capped for portrait shots too.
+export function compressUnitPhoto(
+  file: File,
+  options: CompressUnitPhotoOptions = {},
+): Promise<CompressedUnitPhoto> {
+  const quality = options.quality ?? UNIT_PHOTO_QUALITY
+  const maxEdge = options.maxEdge
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file)
     const image = new Image()
@@ -57,7 +72,11 @@ export function compressUnitPhoto(file: File): Promise<CompressedUnitPhoto> {
             throw new Error('The photo has no visible pixels.')
           }
 
-          const scale = Math.min(1, UNIT_PHOTO_MAX_WIDTH / sourceWidth)
+          const longestEdge = maxEdge
+            ? Math.max(sourceWidth, sourceHeight)
+            : sourceWidth
+          const limit = maxEdge ?? UNIT_PHOTO_MAX_WIDTH
+          const scale = Math.min(1, limit / longestEdge)
           const width = Math.max(1, Math.round(sourceWidth * scale))
           const height = Math.max(1, Math.round(sourceHeight * scale))
           const canvas = document.createElement('canvas')
@@ -71,11 +90,11 @@ export function compressUnitPhoto(file: File): Promise<CompressedUnitPhoto> {
 
           context.drawImage(image, 0, 0, width, height)
           const supportsWebp = canvas
-            .toDataURL('image/webp', UNIT_PHOTO_QUALITY)
+            .toDataURL('image/webp', quality)
             .startsWith('data:image/webp')
           const mimeType = supportsWebp ? 'image/webp' : 'image/jpeg'
-          const dataUrl = canvas.toDataURL(mimeType, UNIT_PHOTO_QUALITY)
-          const blob = await canvasToBlob(canvas, mimeType)
+          const dataUrl = canvas.toDataURL(mimeType, quality)
+          const blob = await canvasToBlob(canvas, mimeType, quality)
 
           resolve({
             blob,

@@ -44,6 +44,7 @@ import {
 } from 'lucide-react'
 import { Button } from '../components/Button'
 import { MoveOutStatementCard } from '../components/MoveOutStatementCard'
+import { TenantMeterProofCard } from '../components/TenantMeterProofCard'
 import { ReceiptDocument } from '../components/ReceiptPrintModal'
 import { StatusBadge } from '../components/StatusBadge'
 import { useKodi } from '../context/KodiContext'
@@ -638,6 +639,12 @@ export function TenantPortal() {
                   match={selectedMatch}
                 />
                 <StatementCard billing={billing} />
+                <TenantMeterProofCard
+                  key={`meter-proof-${selectedMatch.unit.id}`}
+                  unitId={selectedMatch.unit.id}
+                  tenantPhone={tenantSession.phone}
+                  tenantSecret={tenantSecret}
+                />
                 <MoveOutStatementCard
                   key={`move-out-${selectedMatch.unit.id}`}
                   unitId={selectedMatch.unit.id}

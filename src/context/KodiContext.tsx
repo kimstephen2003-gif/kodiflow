@@ -34,6 +34,13 @@ import {
   type MasterUtilityBillRow,
 } from '../lib/utilityReconciliation'
 import {
+  meterReadingKey,
+  persistStoredMeterReadings,
+  readStoredMeterReadings,
+  unitMeterReadingFromRow,
+  type UnitMeterReadingRow,
+} from '../lib/meterReadings'
+import {
   ensureDemoPropertyExpenses,
   isValidBillingPeriod,
   normalizePropertyExpenseCategory,
@@ -88,6 +95,8 @@ import type {
   MaintenanceTicket,
   MasterUtilityBill,
   MeterPhotoProof,
+  MeterReadingSaveFailure,
+  MeterReadingSaveResult,
   MonthlyTrend,
   MonthEndRolloverPreview,
   MonthEndRolloverResult,
@@ -109,6 +118,7 @@ import type {
   SaveMoveOutSettlementInput,
   SavePropertyExpenseInput,
   SaveTenancyAgreementInput,
+  SaveUnitMeterReadingInput,
   SettlementType,
   SubmitMaintenanceTicketInput,
   SubmitMeterReadingInput,
@@ -116,6 +126,7 @@ import type {
   TenancyAgreement,
   Unit,
   UnitBilling,
+  UnitMeterReading,
   UnitPhoto,
   UnitStatus,
   UpdateMaintenanceTicketInput,
@@ -265,6 +276,12 @@ export interface KodiContextValue {
   getMeterPhoto: (unitId: string, utility: UtilityType) => MeterPhotoProof | null
   saveMeterPhoto: (unitId: string, utility: UtilityType, photo: MeterPhotoProof) => void
   removeMeterPhoto: (unitId: string, utility: UtilityType) => void
+  unitMeterReadings: UnitMeterReading[]
+  saveUnitMeterReadings: (
+    entries: SaveUnitMeterReadingInput[],
+    options?: { syncCharges?: boolean },
+  ) => Promise<MeterReadingSaveResult>
+  deleteUnitMeterReading: (readingId: string) => Promise<void>
   addExpense: (input: AddExpenseInput) => Expense
   deleteExpense: (expenseId: string) => void
   updateUnitStatus: (unitId: string, status: UnitStatus) => void
@@ -1683,6 +1700,7 @@ interface CloudSnapshot {
   moveOutSettlements?: MoveOutSettlement[]
   masterUtilityBills?: MasterUtilityBill[]
   propertyExpenses?: PropertyExpense[]
+  unitMeterReadings?: UnitMeterReading[]
   rentalApplications?: RentalApplication[]
   billingRollovers?: BillingRollover[]
   unitPhotos?: UnitPhoto[]
@@ -1819,6 +1837,8 @@ async function fetchCloudSnapshot(
   let masterBillsLoaded = false
   let propertyExpenseRows: PropertyExpenseRow[] = []
   let propertyExpensesLoaded = false
+  let meterReadingRows: UnitMeterReadingRow[] = []
+  let meterReadingsLoaded = false
   let applicationRows: RentalApplicationRow[] = []
   let applicationsLoaded = false
   let rolloverRows: BillingRolloverRow[] = []
@@ -1970,6 +1990,17 @@ async function fetchCloudSnapshot(
     propertyExpensesLoaded = true
   }
 
+  const { data: meterReadingData, error: meterReadingError } = await client
+    .from('unit_meter_readings')
+    .select('*')
+    .eq('user_id', userId)
+    .order('billing_period', { ascending: false })
+
+  if (!meterReadingError) {
+    meterReadingRows = (meterReadingData ?? []) as UnitMeterReadingRow[]
+    meterReadingsLoaded = true
+  }
+
   return {
     workspaces: rowsToWorkspaces(accounts, propertyRows, unitRows),
     payments: paymentRows.map(rowToPayment),
@@ -1991,6 +2022,9 @@ async function fetchCloudSnapshot(
       : undefined,
     propertyExpenses: propertyExpensesLoaded
       ? propertyExpenseRows.map(propertyExpenseFromRow)
+      : undefined,
+    unitMeterReadings: meterReadingsLoaded
+      ? meterReadingRows.map(unitMeterReadingFromRow)
       : undefined,
     rentalApplications: applicationsLoaded
       ? applicationRows.map(rentalApplicationFromRow)
@@ -2113,6 +2147,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     readInitialReceiptId,
   )
   const [meterPhotos, setMeterPhotos] = useState<MeterPhotoMap>(readStoredMeterPhotos)
+  const [unitMeterReadings, setUnitMeterReadings] = useState<UnitMeterReading[]>(
+    readStoredMeterReadings,
+  )
   const [openingArrears, setOpeningArrears] =
     useState<Record<string, number>>(INITIAL_OPENING_ARREARS)
   const [inspectUnitId, setInspectUnitId] = useState<string | null>(null)
@@ -2356,6 +2393,20 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     persistMeterPhotos(meterPhotos)
   }, [meterPhotos])
 
+  // Demo Mode keeps meter readings and compressed photo data URLs in
+  // localStorage only. Quota failures surface as a sync warning.
+  useEffect(() => {
+    if (user || !authResolved) {
+      return
+    }
+
+    const error = persistStoredMeterReadings(unitMeterReadings)
+
+    if (error) {
+      setSyncError(error)
+    }
+  }, [authResolved, unitMeterReadings, user])
+
   useEffect(() => {
     if (!supabase) {
       persistMoveOutSettlements(moveOutSettlements)
@@ -2500,6 +2551,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     )
     setMasterUtilityBills([])
     setPropertyExpenses(readStoredPropertyExpenses())
+    setUnitMeterReadings(readStoredMeterReadings())
     setUnitPhotos([])
     setRentalApplications([])
     setCaretakerStaff([])
@@ -2574,6 +2626,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           setMoveOutSettlements([])
     setMasterUtilityBills([])
     setPropertyExpenses([])
+    setUnitMeterReadings([])
     setUnitPhotos(
       !supabase && !clearedPortfolioRef.current ? readStoredUnitPhotos() : [],
     )
@@ -2616,6 +2669,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         if (snapshot.propertyExpenses) {
           setPropertyExpenses(snapshot.propertyExpenses)
         }
+
+        // Meter readings are owner-scoped: a signed-in owner must never keep
+        // the demo ledger when the table is missing or empty.
+        setUnitMeterReadings(snapshot.unitMeterReadings ?? [])
 
         if (snapshot.rentalApplications) {
           setRentalApplications(snapshot.rentalApplications)
@@ -5049,6 +5106,311 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const saveUnitMeterReadings = useCallback(
+    async (
+      entries: SaveUnitMeterReadingInput[],
+      options: { syncCharges?: boolean } = {},
+    ): Promise<MeterReadingSaveResult> => {
+      const saved: UnitMeterReading[] = []
+      const failed: MeterReadingSaveFailure[] = []
+      const syncedUnitIds: string[] = []
+
+      if (entries.length === 0) {
+        return { saved, failed, syncedUnitIds }
+      }
+
+      const prepared = entries.map((input) => {
+        const unit = findUnit(workspaces, input.unitId)
+
+        if (!unit) {
+          throw new Error('Unit not found.')
+        }
+
+        if (!isValidBillingPeriod(input.billingPeriod)) {
+          throw new Error(`Unit ${unit.unitNumber}: choose a valid billing period (YYYY-MM).`)
+        }
+
+        const previousReading = roundMoney(input.previousReading)
+        const currentReading = roundMoney(input.currentReading)
+        const ratePerUnit = roundMoney(input.ratePerUnit)
+
+        if (!Number.isFinite(previousReading) || previousReading < 0) {
+          throw new Error(`Unit ${unit.unitNumber}: enter a valid previous reading.`)
+        }
+
+        if (!Number.isFinite(currentReading) || currentReading < 0) {
+          throw new Error(`Unit ${unit.unitNumber}: enter a valid new reading.`)
+        }
+
+        if (!Number.isFinite(ratePerUnit) || ratePerUnit < 0) {
+          throw new Error(`Unit ${unit.unitNumber}: enter a valid rate per unit.`)
+        }
+
+        if (currentReading < previousReading && !input.overrideNote?.trim()) {
+          throw new Error(
+            `Unit ${unit.unitNumber}: negative usage needs a short override note.`,
+          )
+        }
+
+        const unitsConsumed = roundMoney(currentReading - previousReading)
+        const totalCharge = roundMoney(unitsConsumed * ratePerUnit)
+        const propertyId = findPropertyId(workspaces, unit.id)
+        const property = propertyId
+          ? workspaces
+              .flatMap((workspace) => workspace.properties)
+              .find((candidate) => candidate.id === propertyId)
+          : undefined
+        const shouldApply = Boolean(
+          options.syncCharges &&
+            property?.currentBillingPeriod === input.billingPeriod &&
+            unitsConsumed >= 0,
+        )
+        const existing = unitMeterReadings.find(
+          (reading) =>
+            reading.unitId === unit.id &&
+            reading.billingPeriod === input.billingPeriod &&
+            reading.utilityType === input.utilityType,
+        )
+        const now = new Date().toISOString()
+        const overrideNote = input.overrideNote?.trim()
+        const notes = overrideNote
+          ? [sanitizeText(input.notes ?? '', 500), `Override: ${sanitizeText(overrideNote, 200)}`]
+              .filter(Boolean)
+              .join(' ')
+          : sanitizeText(input.notes ?? '', 500)
+        const reading: UnitMeterReading = {
+          id: existing?.id ?? input.id ?? createUuid(),
+          userId: user?.id ?? existing?.userId ?? null,
+          propertyId,
+          unitId: unit.id,
+          billingPeriod: input.billingPeriod,
+          utilityType: input.utilityType,
+          previousReading,
+          currentReading,
+          unitsConsumed,
+          ratePerUnit,
+          totalCharge,
+          readingDate: input.readingDate || new Date().toISOString().slice(0, 10),
+          photoStoragePath: input.photoStoragePath ?? '',
+          photoUrl: input.photoUrl ?? '',
+          notes,
+          appliedToBill: shouldApply ? true : (existing?.appliedToBill ?? false),
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        }
+
+        return { reading, unit, shouldApply }
+      })
+
+      if (supabase && user) {
+        for (const entry of prepared) {
+          const { data, error } = await supabase
+            .from('unit_meter_readings')
+            .upsert(
+              {
+                id: entry.reading.id,
+                user_id: user.id,
+                property_id: entry.reading.propertyId,
+                unit_id: entry.reading.unitId,
+                billing_period: entry.reading.billingPeriod,
+                utility_type: entry.reading.utilityType,
+                previous_reading: entry.reading.previousReading,
+                current_reading: entry.reading.currentReading,
+                units_consumed: entry.reading.unitsConsumed,
+                rate_per_unit: entry.reading.ratePerUnit,
+                total_charge: entry.reading.totalCharge,
+                reading_date: entry.reading.readingDate,
+                photo_storage_path: entry.reading.photoStoragePath || null,
+                photo_url: entry.reading.photoUrl || null,
+                notes: entry.reading.notes || null,
+                applied_to_bill: entry.reading.appliedToBill,
+                updated_at: entry.reading.updatedAt,
+              },
+              { onConflict: 'user_id,unit_id,billing_period,utility_type' },
+            )
+            .select('*')
+            .maybeSingle()
+
+          if (error) {
+            failed.push({
+              unitId: entry.unit.id,
+              message: `Unit ${entry.unit.unitNumber}: ${error.message}`,
+            })
+            continue
+          }
+
+          saved.push(
+            data ? unitMeterReadingFromRow(data as UnitMeterReadingRow) : entry.reading,
+          )
+        }
+      } else {
+        saved.push(...prepared.map((entry) => entry.reading))
+      }
+
+      if (saved.length > 0) {
+        setUnitMeterReadings((current) => {
+          const next = [...current]
+
+          for (const reading of saved) {
+            const index = next.findIndex(
+              (entry) =>
+                entry.id === reading.id ||
+                meterReadingKey(entry.unitId, entry.billingPeriod, entry.utilityType) ===
+                  meterReadingKey(
+                    reading.unitId,
+                    reading.billingPeriod,
+                    reading.utilityType,
+                  ),
+            )
+
+            if (index >= 0) {
+              next[index] = reading
+            } else {
+              next.push(reading)
+            }
+          }
+
+          return next
+        })
+      }
+
+      if (options.syncCharges) {
+        const savedKeys = new Set(
+          saved.map((reading) =>
+            meterReadingKey(reading.unitId, reading.billingPeriod, reading.utilityType),
+          ),
+        )
+        const patches = new Map<string, Record<string, number | boolean | string>>()
+
+        for (const entry of prepared) {
+          if (!entry.shouldApply) {
+            continue
+          }
+
+          const key = meterReadingKey(
+            entry.reading.unitId,
+            entry.reading.billingPeriod,
+            entry.reading.utilityType,
+          )
+
+          if (!savedKeys.has(key)) {
+            continue
+          }
+
+          const patch = patches.get(entry.unit.id) ?? {
+            meter_reading_at: new Date().toISOString(),
+            meter_photo_verified: Boolean(entry.reading.photoUrl),
+            status: entry.unit.status,
+          }
+
+          if (entry.reading.utilityType === 'water') {
+            patch.water_meter_previous = entry.reading.previousReading
+            patch.water_meter_current = entry.reading.currentReading
+          } else {
+            patch.electricity_meter_previous = entry.reading.previousReading
+            patch.electricity_meter_current = entry.reading.currentReading
+          }
+
+          patches.set(entry.unit.id, patch)
+        }
+
+        if (patches.size > 0) {
+          const previousWorkspaces = workspaces
+
+          setWorkspaces((current) => {
+            let next = current
+
+            for (const [unitId, patch] of patches) {
+              next = updateUnit(next, unitId, (unit) => ({
+                ...unit,
+                waterMeterPrevious:
+                  typeof patch.water_meter_previous === 'number'
+                    ? patch.water_meter_previous
+                    : unit.waterMeterPrevious,
+                waterMeterCurrent:
+                  typeof patch.water_meter_current === 'number'
+                    ? patch.water_meter_current
+                    : unit.waterMeterCurrent,
+                electricityMeterPrevious:
+                  typeof patch.electricity_meter_previous === 'number'
+                    ? patch.electricity_meter_previous
+                    : unit.electricityMeterPrevious,
+                electricityMeterCurrent:
+                  typeof patch.electricity_meter_current === 'number'
+                    ? patch.electricity_meter_current
+                    : unit.electricityMeterCurrent,
+                meterPhotoVerified: Boolean(patch.meter_photo_verified),
+                meterReadingAt:
+                  typeof patch.meter_reading_at === 'string'
+                    ? patch.meter_reading_at
+                    : unit.meterReadingAt,
+              }))
+            }
+
+            return next
+          })
+
+          if (supabase && user) {
+            for (const [unitId, patch] of patches) {
+              const { error } = await supabase
+                .from('units')
+                .update(patch)
+                .eq('id', unitId)
+                .eq('user_id', user.id)
+
+              if (error) {
+                setWorkspaces(previousWorkspaces)
+                setSyncError(`Unit bill could not be updated: ${error.message}`)
+              } else {
+                syncedUnitIds.push(unitId)
+              }
+            }
+          } else {
+            syncedUnitIds.push(...patches.keys())
+          }
+        }
+      }
+
+      if (failed.length > 0) {
+        setSyncError(
+          `${failed.length} meter ${
+            failed.length === 1 ? 'reading' : 'readings'
+          } could not be saved. Unsaved entries stay in the sheet.`,
+        )
+      }
+
+      return { saved, failed, syncedUnitIds }
+    },
+    [unitMeterReadings, user, workspaces],
+  )
+
+  const deleteUnitMeterReading = useCallback(
+    async (readingId: string): Promise<void> => {
+      const previous = unitMeterReadings
+
+      setUnitMeterReadings((current) =>
+        current.filter((reading) => reading.id !== readingId),
+      )
+
+      if (!supabase || !user) {
+        return
+      }
+
+      const { error } = await supabase
+        .from('unit_meter_readings')
+        .delete()
+        .eq('id', readingId)
+        .eq('user_id', user.id)
+
+      if (error) {
+        setUnitMeterReadings(previous)
+        setSyncError(`Meter reading could not be deleted: ${error.message}`)
+        throw new Error(`Meter reading could not be deleted: ${error.message}`)
+      }
+    },
+    [unitMeterReadings, user],
+  )
+
   const addExpense = useCallback(
     (input: AddExpenseInput): Expense => {
       if (!Number.isFinite(input.amount) || input.amount <= 0) {
@@ -7030,6 +7392,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     const previousPayments = payments
     const previousExpenses = expenses
     const previousPropertyExpenses = propertyExpenses
+    const previousUnitMeterReadings = unitMeterReadings
     const previousMaintenance = maintenanceTickets
     const previousArrears = openingArrears
     const previousWorkspaceId = activeWorkspaceId
@@ -7045,6 +7408,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setMoveOutSettlements([])
     setMasterUtilityBills([])
     setPropertyExpenses([])
+    setUnitMeterReadings([])
     setUnitPhotos([])
     setRentalApplications([])
     setBillingRollovers([])
@@ -7068,10 +7432,17 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       .from('property_expenses')
       .delete()
       .eq('user_id', userId)
+    const { error: meterReadingError } = await client
+      .from('unit_meter_readings')
+      .delete()
+      .eq('user_id', userId)
     const error =
       accountError ??
       (propertyExpenseError && !isMissingTableError(propertyExpenseError.message)
         ? propertyExpenseError
+        : null) ??
+      (meterReadingError && !isMissingTableError(meterReadingError.message)
+        ? meterReadingError
         : null)
 
     if (error) {
@@ -7081,6 +7452,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setPayments(previousPayments)
       setExpenses(previousExpenses)
       setPropertyExpenses(previousPropertyExpenses)
+      setUnitMeterReadings(previousUnitMeterReadings)
       setMaintenanceTickets(previousMaintenance)
       setOpeningArrears(previousArrears)
       setActiveWorkspaceId(previousWorkspaceId)
@@ -7095,6 +7467,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     openingArrears,
     payments,
     propertyExpenses,
+    unitMeterReadings,
     user,
     workspaces,
   ])
@@ -7111,6 +7484,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setMoveOutSettlements([])
       setMasterUtilityBills([])
       setPropertyExpenses([])
+      setUnitMeterReadings([])
       setUnitPhotos([])
       setRentalApplications([])
       setBillingRollovers([])
@@ -7149,6 +7523,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         settlementResult,
         masterBillResult,
         propertyExpenseResult,
+        meterReadingResult,
         applicationResult,
         rolloverResult,
         unitPhotoResult,
@@ -7161,6 +7536,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         client.from('move_out_settlements').delete().eq('user_id', userId),
         client.from('master_utility_bills').delete().eq('user_id', userId),
         client.from('property_expenses').delete().eq('user_id', userId),
+        client.from('unit_meter_readings').delete().eq('user_id', userId),
         client.from('rental_applications').delete().eq('user_id', userId),
         client.from('billing_rollovers').delete().eq('user_id', userId),
         client.from('unit_photos').delete().eq('user_id', userId),
@@ -7180,6 +7556,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         missingTableError(settlementResult.error) ??
         missingTableError(masterBillResult.error) ??
         missingTableError(propertyExpenseResult.error) ??
+        missingTableError(meterReadingResult.error) ??
         missingTableError(applicationResult.error) ??
         missingTableError(rolloverResult.error) ??
         missingTableError(unitPhotoResult.error) ??
@@ -7221,6 +7598,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setMoveOutSettlements([])
     setMasterUtilityBills([])
     setPropertyExpenses([])
+    setUnitMeterReadings([])
     setUnitPhotos([])
     setRentalApplications([])
     setBillingRollovers([])
@@ -7333,6 +7711,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     getMeterPhoto,
     saveMeterPhoto,
     removeMeterPhoto,
+    unitMeterReadings,
+    saveUnitMeterReadings,
+    deleteUnitMeterReading,
     addExpense,
     deleteExpense,
     updateUnitStatus,
