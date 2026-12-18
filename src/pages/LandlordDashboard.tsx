@@ -75,6 +75,7 @@ import { SmsReconcilerModal } from '../components/SmsReconcilerModal'
 import { StatusBadge, type BadgeTone } from '../components/StatusBadge'
 import { TenancyAgreementModal } from '../components/TenancyAgreementModal'
 import { UnitFormModal } from '../components/UnitFormModal'
+import { UtilityReconciliationCard } from '../components/UtilityReconciliationCard'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber, getInitials } from '../lib/format'
 import { normalizeKenyanPhone, sanitizeAmountInput } from '../lib/validation'
@@ -5497,27 +5498,32 @@ export function LandlordDashboard() {
       ) : null}
 
       {section === 'billing' ? (
-        <div className="mt-lg grid gap-md md:grid-cols-3">
-          <SectionActionCard
-            icon={MessageSquare}
-            title="Record payments"
-            description="Paste an M-Pesa or bank SMS and reconcile it against units."
-            actionLabel="Record Payment / SMS"
-            onAction={() => setSmsReconcilerOpen(true)}
-          />
-          <SectionActionCard
-            icon={ScrollText}
-            title="Portfolio ledger"
-            description="Every payment and expense in one searchable ledger."
-            actionLabel="Inspect full ledger"
-            onAction={() => setLedgerOpen(true)}
-          />
-          <SectionActionCard
-            icon={CalendarDays}
-            title="Close the month"
-            description="Roll balances forward and start the next billing period."
-            actionLabel="Close month & roll over"
-            onAction={() => setBillingCycleOpen(true)}
+        <div className="mt-lg space-y-lg">
+          <div className="grid gap-md md:grid-cols-3">
+            <SectionActionCard
+              icon={MessageSquare}
+              title="Record payments"
+              description="Paste an M-Pesa or bank SMS and reconcile it against units."
+              actionLabel="Record Payment / SMS"
+              onAction={() => setSmsReconcilerOpen(true)}
+            />
+            <SectionActionCard
+              icon={ScrollText}
+              title="Portfolio ledger"
+              description="Every payment and expense in one searchable ledger."
+              actionLabel="Inspect full ledger"
+              onAction={() => setLedgerOpen(true)}
+            />
+            <SectionActionCard
+              icon={CalendarDays}
+              title="Close the month"
+              description="Roll balances forward and start the next billing period."
+              actionLabel="Close month & roll over"
+              onAction={() => setBillingCycleOpen(true)}
+            />
+          </div>
+          <UtilityReconciliationCard
+            key={`utility-reconciliation-${activeProperty.id}-${activeProperty.currentBillingPeriod}`}
           />
         </div>
       ) : null}

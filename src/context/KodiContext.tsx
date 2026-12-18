@@ -25,6 +25,10 @@ import {
   type MoveOutSettlementRow,
 } from '../lib/moveOutSettlement'
 import {
+  masterUtilityBillFromRow,
+  type MasterUtilityBillRow,
+} from '../lib/utilityReconciliation'
+import {
   tenancyAgreementFromRow,
   type TenancyAgreementRow,
 } from '../lib/tenancyAgreement'
@@ -51,6 +55,7 @@ import type {
   MaintenanceCategory,
   MaintenanceStatus,
   MaintenanceTicket,
+  MasterUtilityBill,
   MeterPhotoProof,
   MonthlyTrend,
   MoveOutSettlement,
@@ -64,6 +69,7 @@ import type {
   RecordPaymentInput,
   ResetTenantAccountInput,
   Role,
+  SaveMasterUtilityBillInput,
   SaveMoveOutSettlementInput,
   SaveTenancyAgreementInput,
   SettlementType,
@@ -138,6 +144,14 @@ export interface KodiContextValue {
   finalizeMoveOutSettlement: (
     input: SaveMoveOutSettlementInput,
   ) => Promise<MoveOutSettlement>
+  masterUtilityBills: MasterUtilityBill[]
+  getMasterUtilityBill: (
+    propertyName: string,
+    billingPeriod: string,
+  ) => MasterUtilityBill | undefined
+  saveMasterUtilityBill: (
+    input: SaveMasterUtilityBillInput,
+  ) => Promise<MasterUtilityBill>
   submitMaintenanceTicket: (input: SubmitMaintenanceTicketInput) => MaintenanceTicket
   updateMaintenanceTicket: (ticketId: string, input: UpdateMaintenanceTicketInput) => void
   tenantPortal: TenantPortalRequest | null
@@ -1328,6 +1342,7 @@ interface CloudSnapshot {
   auditLog?: AuditLogEntry[]
   tenancyAgreements?: TenancyAgreement[]
   moveOutSettlements?: MoveOutSettlement[]
+  masterUtilityBills?: MasterUtilityBill[]
 }
 
 async function fetchOwnerAccounts(
@@ -1457,6 +1472,8 @@ async function fetchCloudSnapshot(
   let tenancyLoaded = false
   let settlementRows: MoveOutSettlementRow[] = []
   let settlementsLoaded = false
+  let masterBillRows: MasterUtilityBillRow[] = []
+  let masterBillsLoaded = false
 
   if (propertyIds.length > 0) {
     const [
@@ -1467,6 +1484,7 @@ async function fetchCloudSnapshot(
       auditResult,
       tenancyResult,
       settlementResult,
+      masterBillResult,
     ] = await Promise.all([
       client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
       client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
@@ -1489,6 +1507,11 @@ async function fetchCloudSnapshot(
         .order('updated_at', { ascending: false }),
       client
         .from('move_out_settlements')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false }),
+      client
+        .from('master_utility_bills')
         .select('*')
         .eq('user_id', userId)
         .order('created_at', { ascending: false }),
@@ -1543,6 +1566,11 @@ async function fetchCloudSnapshot(
       settlementRows = (settlementResult.data ?? []) as MoveOutSettlementRow[]
       settlementsLoaded = true
     }
+
+    if (!masterBillResult.error) {
+      masterBillRows = (masterBillResult.data ?? []) as MasterUtilityBillRow[]
+      masterBillsLoaded = true
+    }
   }
 
   return {
@@ -1560,6 +1588,9 @@ async function fetchCloudSnapshot(
       : undefined,
     moveOutSettlements: settlementsLoaded
       ? settlementRows.map(moveOutSettlementFromRow)
+      : undefined,
+    masterUtilityBills: masterBillsLoaded
+      ? masterBillRows.map(masterUtilityBillFromRow)
       : undefined,
   }
 }
@@ -1648,6 +1679,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   )
   const [tenancyAgreements, setTenancyAgreements] = useState<TenancyAgreement[]>([])
   const [moveOutSettlements, setMoveOutSettlements] = useState<MoveOutSettlement[]>([])
+  const [masterUtilityBills, setMasterUtilityBills] = useState<MasterUtilityBill[]>([])
   const [caretakerStaff, setCaretakerStaff] = useState<CaretakerStaff[]>([])
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([])
   const [caretakerSessionState, setCaretakerSessionState] = useState<
@@ -1946,6 +1978,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     )
     setTenancyAgreements([])
     setMoveOutSettlements([])
+    setMasterUtilityBills([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -2009,6 +2042,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           setMaintenanceTickets([])
           setTenancyAgreements([])
           setMoveOutSettlements([])
+          setMasterUtilityBills([])
           setCaretakerStaff([])
           setAuditLog([])
           setOpeningArrears({})
@@ -2037,6 +2071,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
         if (snapshot.moveOutSettlements) {
           setMoveOutSettlements(snapshot.moveOutSettlements)
+        }
+
+        if (snapshot.masterUtilityBills) {
+          setMasterUtilityBills(snapshot.masterUtilityBills)
         }
 
         if (snapshot.caretakerStaff) {
@@ -3307,6 +3345,100 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       return saved
     },
     [activeProperty.id, logAudit, saveMoveOutSettlement, user, workspaces],
+  )
+
+  const getMasterUtilityBill = useCallback(
+    (propertyName: string, billingPeriod: string) =>
+      masterUtilityBills.find(
+        (bill) =>
+          bill.propertyName === propertyName && bill.billingPeriod === billingPeriod,
+      ),
+    [masterUtilityBills],
+  )
+
+  const saveMasterUtilityBill = useCallback(
+    async (input: SaveMasterUtilityBillInput): Promise<MasterUtilityBill> => {
+      const propertyName = input.propertyName.trim()
+      const billingPeriod = input.billingPeriod.trim()
+
+      if (!propertyName) {
+        throw new Error('Choose a building before saving master bills.')
+      }
+
+      if (!/^\d{4}-\d{2}$/.test(billingPeriod)) {
+        throw new Error('Choose the billing period (YYYY-MM).')
+      }
+
+      const existing = masterUtilityBills.find((bill) =>
+        input.id
+          ? bill.id === input.id
+          : bill.propertyName === propertyName &&
+            bill.billingPeriod === billingPeriod,
+      )
+      const now = new Date().toISOString()
+      const nonNegative = (value: number): number =>
+        Number.isFinite(value) ? Math.max(0, roundMoney(value)) : 0
+      const next: MasterUtilityBill = {
+        id: existing?.id ?? createUuid(),
+        userId: user?.id ?? existing?.userId ?? null,
+        propertyName,
+        billingPeriod,
+        masterWaterUnits: nonNegative(input.masterWaterUnits),
+        masterWaterCost: nonNegative(input.masterWaterCost),
+        masterKplcUnits: nonNegative(input.masterKplcUnits),
+        masterKplcCost: nonNegative(input.masterKplcCost),
+        masterGarbageCost: nonNegative(input.masterGarbageCost),
+        notes: input.notes.trim(),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      let saved = next
+
+      if (supabase && user) {
+        const { data, error } = await supabase
+          .from('master_utility_bills')
+          .upsert(
+            {
+              id: next.id,
+              user_id: user.id,
+              property_name: next.propertyName,
+              billing_period: next.billingPeriod,
+              master_water_units: next.masterWaterUnits,
+              master_water_cost: next.masterWaterCost,
+              master_kplc_units: next.masterKplcUnits,
+              master_kplc_cost: next.masterKplcCost,
+              master_garbage_cost: next.masterGarbageCost,
+              notes: next.notes,
+              updated_at: next.updatedAt,
+            },
+            { onConflict: 'id' },
+          )
+          .select('*')
+          .maybeSingle()
+
+        if (error) {
+          throw new Error(`Master utility bill could not be saved: ${error.message}`)
+        }
+
+        if (data) {
+          saved = masterUtilityBillFromRow(data as MasterUtilityBillRow)
+        }
+      }
+
+      setMasterUtilityBills((current) => [
+        ...current.filter((bill) => bill.id !== saved.id),
+        saved,
+      ])
+
+      logAudit({
+        buildingId: activeProperty.id,
+        actionType: 'meter_reading',
+        summary: `Master utility bills saved for ${saved.propertyName} · ${saved.billingPeriod}: water ${saved.masterWaterUnits} m³ / ${formatKes(saved.masterWaterCost)}, KPLC ${saved.masterKplcUnits} kWh / ${formatKes(saved.masterKplcCost)}, garbage ${formatKes(saved.masterGarbageCost)}.`,
+      })
+
+      return saved
+    },
+    [activeProperty.id, logAudit, masterUtilityBills, user],
   )
 
   const openReceipt = useCallback((paymentId: string) => {
@@ -5440,6 +5572,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setMaintenanceTickets([])
     setTenancyAgreements([])
     setMoveOutSettlements([])
+    setMasterUtilityBills([])
     setOpeningArrears({})
     setActiveWorkspaceId('')
     setActivePropertyId('')
@@ -5487,6 +5620,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setMaintenanceTickets([])
       setTenancyAgreements([])
       setMoveOutSettlements([])
+      setMasterUtilityBills([])
       setCaretakerStaff([])
       setAuditLog([])
       setCaretakerSessionState(null)
@@ -5520,6 +5654,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         maintenanceResult,
         auditResult,
         settlementResult,
+        masterBillResult,
       ] = await Promise.all([
         client.from('units').delete().in('property_id', propertyIds),
         client.from('payments').delete().in('property_id', propertyIds),
@@ -5527,6 +5662,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         client.from('maintenance_tickets').delete().in('property_id', propertyIds),
         client.from('activity_audit_logs').delete().in('property_id', propertyIds),
         client.from('move_out_settlements').delete().eq('user_id', userId),
+        client.from('master_utility_bills').delete().eq('user_id', userId),
       ])
       const caretakerResult = await deleteCaretakerStaffForBuildings(
         client,
@@ -5541,6 +5677,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         missingTableError(maintenanceResult.error) ??
         missingTableError(caretakerResult.error) ??
         missingTableError(settlementResult.error) ??
+        missingTableError(masterBillResult.error) ??
         missingTableError(auditResult.error)
 
       if (cleanupError) {
@@ -5577,6 +5714,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setMaintenanceTickets([])
     setTenancyAgreements([])
     setMoveOutSettlements([])
+    setMasterUtilityBills([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -5633,6 +5771,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     getMoveOutSettlement,
     saveMoveOutSettlement,
     finalizeMoveOutSettlement,
+    masterUtilityBills,
+    getMasterUtilityBill,
+    saveMasterUtilityBill,
     submitMaintenanceTicket,
     updateMaintenanceTicket,
     tenantPortal,

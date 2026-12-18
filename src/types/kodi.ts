@@ -594,6 +594,33 @@ export interface SaveMoveOutSettlementInput {
   status?: MoveOutSettlementStatus
 }
 
+export interface MasterUtilityBill {
+  id: string
+  userId: string | null
+  propertyName: string
+  billingPeriod: string
+  masterWaterUnits: number
+  masterWaterCost: number
+  masterKplcUnits: number
+  masterKplcCost: number
+  masterGarbageCost: number
+  notes: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SaveMasterUtilityBillInput {
+  id?: string
+  propertyName: string
+  billingPeriod: string
+  masterWaterUnits: number
+  masterWaterCost: number
+  masterKplcUnits: number
+  masterKplcCost: number
+  masterGarbageCost: number
+  notes: string
+}
+
 export const MOVE_IN_CHECKLIST_LABELS: { key: string; label: string }[] = [
   { key: 'walls_paint', label: 'Walls & Paint' },
   { key: 'doors_locks_keys', label: 'Doors, Locks & Keys' },
