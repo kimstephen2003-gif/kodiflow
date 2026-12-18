@@ -161,7 +161,7 @@ function periodLabel(period: string): string {
   return periodFormatter.format(new Date(parts.year, parts.monthIndex, 1))
 }
 
-function monthRange(period: string): {
+export function monthRange(period: string): {
   start: Date
   end: Date
   year: number
@@ -355,7 +355,7 @@ function monthKeyOf(value: string | null | undefined): PeriodParts | null {
   return date ? { year: date.getFullYear(), monthIndex: date.getMonth() } : null
 }
 
-function aggregateForRange(
+export function aggregateForRange(
   billings: PropertyBilling[],
   payments: Payment[],
   expenses: Expense[],

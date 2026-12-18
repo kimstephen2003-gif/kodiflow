@@ -71,6 +71,7 @@ import { KraTaxReportModal, kraDeadlineSnapshot } from '../components/KraTaxRepo
 import { ModalShell } from '../components/ModalShell'
 import { MonthEndRolloverCard } from '../components/MonthEndRolloverCard'
 import { PortfolioLedgerModal } from '../components/PortfolioLedgerModal'
+import { PropertyExpensesSection } from '../components/PropertyExpensesSection'
 import { PropertySetupWizard } from '../components/PropertySetupWizard'
 import { RapidMeterSheetModal } from '../components/RapidMeterSheetModal'
 import { ScrollReveal, TiltSpotlightCard } from '../components/MotionPrimitives'
@@ -5427,6 +5428,7 @@ export function LandlordDashboard() {
               onAction={handlePrintOwnerStatement}
             />
           </div>
+          <PropertyExpensesSection />
         </div>
       ) : null}
 

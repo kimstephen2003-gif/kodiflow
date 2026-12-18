@@ -477,6 +477,56 @@ export interface AddExpenseInput {
   receiptAttached?: boolean
 }
 
+export type PropertyExpenseCategory =
+  | 'Repairs & Maintenance'
+  | 'Caretaker & Wages'
+  | 'Security'
+  | 'Cleaning & Garbage'
+  | 'Master Utilities'
+  | 'Supplies & Materials'
+  | 'Agency / Legal / Admin'
+  | 'Other'
+
+export type PropertyExpensePaymentMethod =
+  | 'M-Pesa'
+  | 'Cash'
+  | 'Bank Transfer'
+  | 'Cheque'
+  | 'Other'
+
+export interface PropertyExpense {
+  id: string
+  userId: string | null
+  propertyId: string | null
+  unitId: string | null
+  billingPeriod: string
+  expenseDate: string
+  category: PropertyExpenseCategory
+  vendorName: string
+  description: string
+  amount: number
+  paymentMethod: PropertyExpensePaymentMethod
+  referenceCode: string
+  notes: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SavePropertyExpenseInput {
+  id?: string
+  propertyId: string | null
+  unitId?: string | null
+  billingPeriod: string
+  expenseDate: string
+  category: PropertyExpenseCategory
+  vendorName?: string
+  description: string
+  amount: number
+  paymentMethod?: PropertyExpensePaymentMethod
+  referenceCode?: string
+  notes?: string
+}
+
 export type TenancyAgreementStatus = 'draft' | 'pending_signature' | 'signed'
 export type TenancyLeaseType = 'month-to-month' | '12-months'
 export type MoveInConditionStatus = 'good' | 'minor_wear' | 'needs_repair'

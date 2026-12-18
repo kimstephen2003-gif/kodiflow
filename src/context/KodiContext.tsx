@@ -34,6 +34,17 @@ import {
   type MasterUtilityBillRow,
 } from '../lib/utilityReconciliation'
 import {
+  ensureDemoPropertyExpenses,
+  isValidBillingPeriod,
+  normalizePropertyExpenseCategory,
+  normalizePropertyExpensePaymentMethod,
+  persistPropertyExpenses,
+  periodOfDate,
+  propertyExpenseFromRow,
+  readStoredPropertyExpenses,
+  type PropertyExpenseRow,
+} from '../lib/propertyExpenses'
+import {
   normalizeRentalApplicationStatus,
   rentalApplicationFromRow,
   type RentalApplicationRow,
@@ -86,6 +97,7 @@ import type {
   PaymentMethod,
   Property,
   PropertyBilling,
+  PropertyExpense,
   PropertyMetrics,
   RapidMeterReadingInput,
   RecordPaymentInput,
@@ -95,6 +107,7 @@ import type {
   Role,
   SaveMasterUtilityBillInput,
   SaveMoveOutSettlementInput,
+  SavePropertyExpenseInput,
   SaveTenancyAgreementInput,
   SettlementType,
   SubmitMaintenanceTicketInput,
@@ -163,6 +176,9 @@ export interface KodiContextValue {
   activePropertyMetrics: PropertyMetrics
   payments: Payment[]
   expenses: Expense[]
+  propertyExpenses: PropertyExpense[]
+  savePropertyExpense: (input: SavePropertyExpenseInput) => Promise<PropertyExpense>
+  deletePropertyExpense: (expenseId: string) => Promise<void>
   maintenanceTickets: MaintenanceTicket[]
   syncMaintenanceTickets: (tickets: MaintenanceTicket[]) => void
   syncUnitPayments: (payments: Payment[]) => void
@@ -1666,6 +1682,7 @@ interface CloudSnapshot {
   tenancyAgreements?: TenancyAgreement[]
   moveOutSettlements?: MoveOutSettlement[]
   masterUtilityBills?: MasterUtilityBill[]
+  propertyExpenses?: PropertyExpense[]
   rentalApplications?: RentalApplication[]
   billingRollovers?: BillingRollover[]
   unitPhotos?: UnitPhoto[]
@@ -1800,6 +1817,8 @@ async function fetchCloudSnapshot(
   let settlementsLoaded = false
   let masterBillRows: MasterUtilityBillRow[] = []
   let masterBillsLoaded = false
+  let propertyExpenseRows: PropertyExpenseRow[] = []
+  let propertyExpensesLoaded = false
   let applicationRows: RentalApplicationRow[] = []
   let applicationsLoaded = false
   let rolloverRows: BillingRolloverRow[] = []
@@ -1938,6 +1957,19 @@ async function fetchCloudSnapshot(
     }
   }
 
+  // Portfolio-wide expenses have no property, so this read is scoped by owner
+  // instead of the building ids above.
+  const { data: propertyExpenseData, error: propertyExpenseError } = await client
+    .from('property_expenses')
+    .select('*')
+    .eq('user_id', userId)
+    .order('expense_date', { ascending: false })
+
+  if (!propertyExpenseError) {
+    propertyExpenseRows = (propertyExpenseData ?? []) as PropertyExpenseRow[]
+    propertyExpensesLoaded = true
+  }
+
   return {
     workspaces: rowsToWorkspaces(accounts, propertyRows, unitRows),
     payments: paymentRows.map(rowToPayment),
@@ -1956,6 +1988,9 @@ async function fetchCloudSnapshot(
       : undefined,
     masterUtilityBills: masterBillsLoaded
       ? masterBillRows.map(masterUtilityBillFromRow)
+      : undefined,
+    propertyExpenses: propertyExpensesLoaded
+      ? propertyExpenseRows.map(propertyExpenseFromRow)
       : undefined,
     rentalApplications: applicationsLoaded
       ? applicationRows.map(rentalApplicationFromRow)
@@ -2046,6 +2081,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>(INITIAL_WORKSPACES)
   const [payments, setPayments] = useState<Payment[]>(INITIAL_PAYMENTS)
   const [expenses, setExpenses] = useState<Expense[]>(INITIAL_EXPENSES)
+  const [propertyExpenses, setPropertyExpenses] = useState<PropertyExpense[]>(() =>
+    supabase ? [] : readStoredPropertyExpenses(),
+  )
   const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>(
     () => readStoredMaintenanceTickets() ?? INITIAL_MAINTENANCE_TICKETS,
   )
@@ -2334,6 +2372,22 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     persistMaintenanceTickets(maintenanceTickets)
   }, [maintenanceTickets])
 
+  // Demo Mode keeps property expenses strictly in localStorage: seed the
+  // sample ledger once, then mirror every add, edit and delete. Waiting for
+  // auth means a signed-in owner never sees the demo ledger.
+  useEffect(() => {
+    if (user || !authResolved) {
+      return
+    }
+
+    const next = ensureDemoPropertyExpenses(propertyExpenses)
+    persistPropertyExpenses(next)
+
+    if (next !== propertyExpenses) {
+      setPropertyExpenses(next)
+    }
+  }, [authResolved, propertyExpenses, user])
+
   useEffect(() => {
     if (!supabase) {
       return
@@ -2445,6 +2499,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       !supabase && !clearedPortfolioRef.current ? readStoredMoveOutSettlements() : [],
     )
     setMasterUtilityBills([])
+    setPropertyExpenses(readStoredPropertyExpenses())
     setUnitPhotos([])
     setRentalApplications([])
     setCaretakerStaff([])
@@ -2518,6 +2573,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           setTenancyAgreements([])
           setMoveOutSettlements([])
     setMasterUtilityBills([])
+    setPropertyExpenses([])
     setUnitPhotos(
       !supabase && !clearedPortfolioRef.current ? readStoredUnitPhotos() : [],
     )
@@ -2555,6 +2611,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
         if (snapshot.masterUtilityBills) {
           setMasterUtilityBills(snapshot.masterUtilityBills)
+        }
+
+        if (snapshot.propertyExpenses) {
+          setPropertyExpenses(snapshot.propertyExpenses)
         }
 
         if (snapshot.rentalApplications) {
@@ -5096,6 +5156,154 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     [expenses, user],
   )
 
+  const savePropertyExpense = useCallback(
+    async (input: SavePropertyExpenseInput): Promise<PropertyExpense> => {
+      const description = sanitizeText(input.description, 500)
+
+      if (!description) {
+        throw new Error('Expense description is required.')
+      }
+
+      const amount = Math.round(input.amount * 100) / 100
+
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error('Expense amount must be greater than zero.')
+      }
+
+      const expenseDate = input.expenseDate || new Date().toISOString().slice(0, 10)
+      const billingPeriod = isValidBillingPeriod(input.billingPeriod)
+        ? input.billingPeriod
+        : periodOfDate(expenseDate)
+
+      if (!isValidBillingPeriod(billingPeriod)) {
+        throw new Error('Choose a valid billing period (YYYY-MM).')
+      }
+
+      const propertyId = input.propertyId?.trim() || null
+      let property: Property | undefined
+
+      if (propertyId) {
+        for (const workspace of workspaces) {
+          property = workspace.properties.find(
+            (candidate) => candidate.id === propertyId,
+          )
+
+          if (property) {
+            break
+          }
+        }
+
+        if (!property) {
+          throw new Error('Property not found.')
+        }
+      }
+
+      const unitId = input.unitId?.trim() || null
+
+      if (unitId && !property?.units.some((unit) => unit.id === unitId)) {
+        throw new Error('Unit does not belong to this property.')
+      }
+
+      const existing = input.id
+        ? propertyExpenses.find((expense) => expense.id === input.id)
+        : undefined
+      const now = new Date().toISOString()
+      const next: PropertyExpense = {
+        id: existing?.id ?? createUuid(),
+        userId: user?.id ?? existing?.userId ?? null,
+        propertyId,
+        unitId,
+        billingPeriod,
+        expenseDate,
+        category: normalizePropertyExpenseCategory(input.category),
+        vendorName: sanitizeText(input.vendorName ?? '', 120),
+        description,
+        amount,
+        paymentMethod: normalizePropertyExpensePaymentMethod(input.paymentMethod),
+        referenceCode: sanitizeText(input.referenceCode ?? '', 80),
+        notes: sanitizeText(input.notes ?? '', 1000),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      const previousExpenses = propertyExpenses
+
+      setPropertyExpenses((current) => [
+        ...current.filter((expense) => expense.id !== next.id),
+        next,
+      ])
+
+      if (supabase && user) {
+        const { data, error } = await supabase
+          .from('property_expenses')
+          .upsert(
+            {
+              id: next.id,
+              user_id: user.id,
+              property_id: next.propertyId,
+              unit_id: next.unitId,
+              billing_period: next.billingPeriod,
+              expense_date: next.expenseDate,
+              category: next.category,
+              vendor_name: next.vendorName,
+              description: next.description,
+              amount: next.amount,
+              payment_method: next.paymentMethod,
+              reference_code: next.referenceCode,
+              notes: next.notes,
+              updated_at: next.updatedAt,
+            },
+            { onConflict: 'id' },
+          )
+          .select('*')
+          .maybeSingle()
+
+        if (error) {
+          setPropertyExpenses(previousExpenses)
+          throw new Error(`Expense could not be saved: ${error.message}`)
+        }
+
+        if (data) {
+          const saved = propertyExpenseFromRow(data as PropertyExpenseRow)
+          setPropertyExpenses((current) => [
+            ...current.filter((expense) => expense.id !== saved.id),
+            saved,
+          ])
+          return saved
+        }
+      }
+
+      return next
+    },
+    [propertyExpenses, user, workspaces],
+  )
+
+  const deletePropertyExpense = useCallback(
+    async (expenseId: string): Promise<void> => {
+      const previousExpenses = propertyExpenses
+
+      setPropertyExpenses((current) =>
+        current.filter((expense) => expense.id !== expenseId),
+      )
+
+      if (!supabase || !user) {
+        return
+      }
+
+      const { error } = await supabase
+        .from('property_expenses')
+        .delete()
+        .eq('id', expenseId)
+        .eq('user_id', user.id)
+
+      if (error) {
+        setPropertyExpenses(previousExpenses)
+        setSyncError(`Expense could not be deleted: ${error.message}`)
+        throw new Error(`Expense could not be deleted: ${error.message}`)
+      }
+    },
+    [propertyExpenses, user],
+  )
+
   const submitMaintenanceTicket = useCallback(
     (input: SubmitMaintenanceTicketInput): MaintenanceTicket => {
       const description = sanitizeText(input.description, 1000)
@@ -6821,6 +7029,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     const previousWorkspaces = workspaces
     const previousPayments = payments
     const previousExpenses = expenses
+    const previousPropertyExpenses = propertyExpenses
     const previousMaintenance = maintenanceTickets
     const previousArrears = openingArrears
     const previousWorkspaceId = activeWorkspaceId
@@ -6835,6 +7044,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setTenancyAgreements([])
     setMoveOutSettlements([])
     setMasterUtilityBills([])
+    setPropertyExpenses([])
     setUnitPhotos([])
     setRentalApplications([])
     setBillingRollovers([])
@@ -6850,7 +7060,19 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
     const client = supabase
     const userId = user.id
-    const { error } = await client.from('owner_accounts').delete().eq('user_id', userId)
+    const { error: accountError } = await client
+      .from('owner_accounts')
+      .delete()
+      .eq('user_id', userId)
+    const { error: propertyExpenseError } = await client
+      .from('property_expenses')
+      .delete()
+      .eq('user_id', userId)
+    const error =
+      accountError ??
+      (propertyExpenseError && !isMissingTableError(propertyExpenseError.message)
+        ? propertyExpenseError
+        : null)
 
     if (error) {
       clearedPortfolioRef.current = false
@@ -6858,6 +7080,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setWorkspaces(previousWorkspaces)
       setPayments(previousPayments)
       setExpenses(previousExpenses)
+      setPropertyExpenses(previousPropertyExpenses)
       setMaintenanceTickets(previousMaintenance)
       setOpeningArrears(previousArrears)
       setActiveWorkspaceId(previousWorkspaceId)
@@ -6871,6 +7094,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     maintenanceTickets,
     openingArrears,
     payments,
+    propertyExpenses,
     user,
     workspaces,
   ])
@@ -6886,6 +7110,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setTenancyAgreements([])
       setMoveOutSettlements([])
       setMasterUtilityBills([])
+      setPropertyExpenses([])
       setUnitPhotos([])
       setRentalApplications([])
       setBillingRollovers([])
@@ -6923,6 +7148,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         auditResult,
         settlementResult,
         masterBillResult,
+        propertyExpenseResult,
         applicationResult,
         rolloverResult,
         unitPhotoResult,
@@ -6934,6 +7160,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         client.from('activity_audit_logs').delete().in('property_id', propertyIds),
         client.from('move_out_settlements').delete().eq('user_id', userId),
         client.from('master_utility_bills').delete().eq('user_id', userId),
+        client.from('property_expenses').delete().eq('user_id', userId),
         client.from('rental_applications').delete().eq('user_id', userId),
         client.from('billing_rollovers').delete().eq('user_id', userId),
         client.from('unit_photos').delete().eq('user_id', userId),
@@ -6952,6 +7179,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         missingTableError(caretakerResult.error) ??
         missingTableError(settlementResult.error) ??
         missingTableError(masterBillResult.error) ??
+        missingTableError(propertyExpenseResult.error) ??
         missingTableError(applicationResult.error) ??
         missingTableError(rolloverResult.error) ??
         missingTableError(unitPhotoResult.error) ??
@@ -6992,6 +7220,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setTenancyAgreements([])
     setMoveOutSettlements([])
     setMasterUtilityBills([])
+    setPropertyExpenses([])
     setUnitPhotos([])
     setRentalApplications([])
     setBillingRollovers([])
@@ -7040,6 +7269,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     activePropertyMetrics,
     payments,
     expenses,
+    propertyExpenses,
+    savePropertyExpense,
+    deletePropertyExpense,
     maintenanceTickets,
     syncMaintenanceTickets,
     syncUnitPayments,
