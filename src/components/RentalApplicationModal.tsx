@@ -5,6 +5,7 @@ import { ModalShell } from './ModalShell'
 import { useKodi } from '../context/KodiContext'
 import { supabase } from '../lib/supabase'
 import { formatKes } from '../lib/format'
+import { validateIdNumber } from '../lib/validation'
 import type { PublicVacantUnit } from '../types/kodi'
 
 interface RentalApplicationModalProps {
@@ -15,6 +16,7 @@ interface RentalApplicationModalProps {
 interface ApplicationErrors {
   applicantName?: string
   applicantPhone?: string
+  idNumber?: string
   occupants?: string
   form?: string
 }
@@ -42,6 +44,8 @@ export function RentalApplicationModal({ unit, onClose }: RentalApplicationModal
   const [reference, setReference] = useState('')
 
   const isDemo = !supabase
+  const liveIdNumberError = validateIdNumber(idNumber)
+  const idNumberError = liveIdNumberError ?? errors.idNumber
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -54,6 +58,12 @@ export function RentalApplicationModal({ unit, onClose }: RentalApplicationModal
 
     if (applicantPhone.replace(/\D/g, '').length < 9) {
       nextErrors.applicantPhone = 'Enter a valid phone number, e.g. 0712345678.'
+    }
+
+    const idError = validateIdNumber(idNumber)
+
+    if (idError) {
+      nextErrors.idNumber = idError
     }
 
     if (!Number.isFinite(parsedOccupants) || parsedOccupants < 1) {
@@ -213,11 +223,23 @@ export function RentalApplicationModal({ unit, onClose }: RentalApplicationModal
               <input
                 id="application-id"
                 value={idNumber}
-                onChange={(event) => setIdNumber(event.target.value)}
+                onChange={(event) => {
+                  setIdNumber(event.target.value)
+                  setErrors((current) => ({ ...current, idNumber: undefined }))
+                }}
                 inputMode="numeric"
+                maxLength={10}
+                autoComplete="off"
                 placeholder="e.g. 12345678"
-                className={fieldClass()}
+                aria-invalid={Boolean(idNumberError)}
+                aria-describedby={idNumberError ? 'application-id-error' : undefined}
+                className={fieldClass(Boolean(idNumberError))}
               />
+              {idNumberError ? (
+                <p id="application-id-error" className="mt-xs text-caption text-danger">
+                  {idNumberError}
+                </p>
+              ) : null}
             </div>
 
             <div>

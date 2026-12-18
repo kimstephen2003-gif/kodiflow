@@ -93,8 +93,8 @@ export function computeMoveOutTotals(input: {
 export interface MoveOutSettlementRow {
   id: string
   unit_id: string
-  user_id: string
-  agreement_id: string | null
+  user_id?: string | null
+  agreement_id?: string | null
   property_name: string | null
   unit_label: string | null
   tenant_name: string | null
@@ -114,6 +114,10 @@ export interface MoveOutSettlementRow {
   net_refund: number | null
   checklist: unknown
   status: string | null
+  sent_to_tenant_at?: string | null
+  tenant_acknowledged_at?: string | null
+  tenant_acknowledged_name?: string | null
+  tenant_note?: string | null
   created_at: string | null
   updated_at: string | null
 }
@@ -159,13 +163,17 @@ function normalizeChecklist(value: unknown): MoveOutChecklistItem[] {
 
 export function moveOutSettlementFromRow(row: MoveOutSettlementRow): MoveOutSettlement {
   const status: MoveOutSettlementStatus =
-    row.status === 'finalized' ? 'finalized' : 'draft'
+    row.status === 'finalized' ||
+    row.status === 'acknowledged' ||
+    row.status === 'completed'
+      ? row.status
+      : 'draft'
 
   return {
     id: row.id,
     unitId: row.unit_id,
-    userId: row.user_id,
-    agreementId: row.agreement_id,
+    userId: row.user_id ?? null,
+    agreementId: row.agreement_id ?? null,
     propertyName: row.property_name ?? '',
     unitLabel: row.unit_label ?? '',
     tenantName: row.tenant_name ?? '',
@@ -185,6 +193,10 @@ export function moveOutSettlementFromRow(row: MoveOutSettlementRow): MoveOutSett
     netRefund: row.net_refund ?? 0,
     checklist: normalizeChecklist(row.checklist),
     status,
+    sentToTenantAt: row.sent_to_tenant_at ?? null,
+    tenantAcknowledgedAt: row.tenant_acknowledged_at ?? null,
+    tenantAcknowledgedName: row.tenant_acknowledged_name ?? '',
+    tenantNote: row.tenant_note ?? '',
     createdAt: row.created_at ?? new Date().toISOString(),
     updatedAt: row.updated_at ?? row.created_at ?? new Date().toISOString(),
   }

@@ -43,6 +43,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { Button } from '../components/Button'
+import { MoveOutStatementCard } from '../components/MoveOutStatementCard'
 import { ReceiptDocument } from '../components/ReceiptPrintModal'
 import { StatusBadge } from '../components/StatusBadge'
 import { useKodi } from '../context/KodiContext'
@@ -72,6 +73,7 @@ import {
   normalizeKenyanPhone,
   sanitizeAmountInput,
   sanitizePhoneInput,
+  validateIdNumber,
 } from '../lib/validation'
 import {
   MAINTENANCE_CATEGORY_LABELS,
@@ -636,6 +638,13 @@ export function TenantPortal() {
                   match={selectedMatch}
                 />
                 <StatementCard billing={billing} />
+                <MoveOutStatementCard
+                  key={`move-out-${selectedMatch.unit.id}`}
+                  unitId={selectedMatch.unit.id}
+                  tenantPhone={tenantSession.phone}
+                  propertyAddress={formatBuildingPhysicalAddress(selectedMatch.property)}
+                  ownerName={selectedMatch.workspace.ownerName}
+                />
                 <ReceiptHistory
                   unitId={selectedMatch.unit.id}
                   onDownloadReceipt={handleDownloadReceipt}
@@ -921,7 +930,14 @@ function TenantAuthCard({
     }
 
     if (!supabase) {
-      setError('Cloud sign-in is not configured. Add Supabase environment variables.')
+      // Demo Mode has no cloud tenant accounts: any 4+ character PIN opens the
+      // local sample portfolio for the phone entered, so demo move-out
+      // statements can be reviewed and acknowledged.
+      setSecret('')
+      setConfirmSecret('')
+      setShowSecret(false)
+      setShowConfirmSecret(false)
+      onSignedIn({ phone: normalized, signedInAt: new Date().toISOString() }, secret)
       return
     }
 
@@ -3122,6 +3138,7 @@ function TenancyAgreementCard({ match }: { match: TenantUnitMatch }) {
   const active = agreement ?? preview
   const isLive = Boolean(agreement)
   const isSigned = active.status === 'signed'
+  const liveIdNumberError = validateIdNumber(idNumber)
 
   async function handleSign() {
     if (!supabase || !agreement) {
@@ -3132,6 +3149,13 @@ function TenancyAgreementCard({ match }: { match: TenantUnitMatch }) {
 
     if (name.length < 3) {
       setSignError('Type your full legal name exactly as it should appear on the agreement.')
+      return
+    }
+
+    const idError = validateIdNumber(idNumber)
+
+    if (idError) {
+      setSignError(idError)
       return
     }
 
@@ -3323,15 +3347,28 @@ function TenancyAgreementCard({ match }: { match: TenantUnitMatch }) {
               <input
                 id={`tenancy-id-${unit.id}`}
                 value={idNumber}
-                onChange={(event) =>
-                  setIdNumber(
-                    event.target.value.replace(/[^0-9A-Za-z]/g, '').slice(0, 16),
-                  )
-                }
+                onChange={(event) => {
+                  setIdNumber(event.target.value)
+                  setSignError('')
+                }}
                 inputMode="numeric"
+                maxLength={10}
+                autoComplete="off"
                 placeholder="e.g. 12345678"
-                className={`${inputClass()} mt-xs font-mono`}
+                aria-invalid={Boolean(liveIdNumberError)}
+                aria-describedby={
+                  liveIdNumberError ? `tenancy-id-error-${unit.id}` : undefined
+                }
+                className={`${inputClass(Boolean(liveIdNumberError))} mt-xs font-mono`}
               />
+              {liveIdNumberError ? (
+                <p
+                  id={`tenancy-id-error-${unit.id}`}
+                  className="mt-xs text-caption text-danger"
+                >
+                  {liveIdNumberError}
+                </p>
+              ) : null}
             </div>
           </div>
           {signError ? <p className="mt-xs text-caption text-danger">{signError}</p> : null}

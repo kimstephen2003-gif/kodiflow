@@ -9,15 +9,18 @@ import {
   ListChecks,
   Loader2,
   LogOut,
+  MessageCircle,
   ReceiptText,
   Save,
+  Send,
   Wallet,
 } from 'lucide-react'
 import { Button } from './Button'
 import { ModalShell } from './ModalShell'
-import { StatusBadge } from './StatusBadge'
+import { StatusBadge, type BadgeTone } from './StatusBadge'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
+import { normalizeKenyanPhone } from '../lib/validation'
 import {
   buildMoveOutChecklist,
   computeMoveOutTotals,
@@ -31,6 +34,7 @@ import {
   type MoveInConditionStatus,
   type MoveOutChecklistItem,
   type MoveOutSettlement,
+  type MoveOutSettlementStatus,
   type SaveMoveOutSettlementInput,
   type TenancyAgreement,
   type Workspace,
@@ -42,6 +46,48 @@ interface MoveOutSettlementModalProps {
 }
 
 const conditionOptions: MoveInConditionStatus[] = ['good', 'minor_wear', 'needs_repair']
+const settlementStages = ['Draft', 'Sent to Tenant', 'Acknowledged', 'Completed']
+const settlementStatusMeta: Record<
+  MoveOutSettlementStatus,
+  { label: string; shortLabel: string; tone: BadgeTone; stage: number }
+> = {
+  draft: { label: 'Draft', shortLabel: 'Draft', tone: 'neutral', stage: 0 },
+  finalized: {
+    label: 'Sent to Tenant (Awaiting Review)',
+    shortLabel: 'Sent',
+    tone: 'warning',
+    stage: 1,
+  },
+  acknowledged: {
+    label: 'Acknowledged by Tenant',
+    shortLabel: 'Acknowledged',
+    tone: 'accent',
+    stage: 2,
+  },
+  completed: {
+    label: 'Completed (Unit Vacated)',
+    shortLabel: 'Completed',
+    tone: 'success',
+    stage: 3,
+  },
+}
+
+function dateTimeLabel(value: string | null): string {
+  if (!value) {
+    return ''
+  }
+
+  const date = new Date(value)
+
+  if (Number.isNaN(date.getTime())) {
+    return ''
+  }
+
+  return `${formatDate(value)} at ${date.toLocaleTimeString('en-KE', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })}`
+}
 
 function fieldClass(hasError = false): string {
   return `mt-xs w-full rounded-sm border bg-surface px-sm py-sm text-label text-text placeholder:text-text-muted focus-ring ${
@@ -132,8 +178,10 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
     getUnitBillingFor,
     getMoveOutSettlement,
     loadTenancyAgreement,
+    loadMoveOutSettlement,
     saveMoveOutSettlement,
     finalizeMoveOutSettlement,
+    completeMoveOutSettlement,
   } = useKodi()
   const match = findUnitContext(workspaces, unitId)
   const property = match?.property ?? activeProperty
@@ -203,6 +251,10 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
       netRefund: totals.netRefund,
       checklist: buildMoveOutChecklist(null),
       status: 'draft',
+      sentToTenantAt: null,
+      tenantAcknowledgedAt: null,
+      tenantAcknowledgedName: '',
+      tenantNote: '',
       createdAt: '',
       updatedAt: '',
     }
@@ -217,6 +269,7 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
   const [confirmFinalize, setConfirmFinalize] = useState(false)
   const [utilityTouched, setUtilityTouched] = useState(() => Boolean(existing))
   const loadedUnitRef = useRef<string | null>(null)
+  const loadedSettlementRef = useRef<string | null>(null)
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -248,7 +301,7 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
 
         setAgreement(saved)
         setDraft((current) => {
-          if (!current || current.status === 'finalized') {
+          if (!current || current.status === 'completed') {
             return current
           }
 
@@ -322,6 +375,31 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
     unitId,
   ])
 
+  // Pull the latest copy (including the tenant acknowledgment) when the modal
+  // opens, so a statement acknowledged in the tenant portal shows up here.
+  useEffect(() => {
+    if (loadedSettlementRef.current === unitId) {
+      return
+    }
+
+    loadedSettlementRef.current = unitId
+    let active = true
+
+    loadMoveOutSettlement(unitId)
+      .then((loaded) => {
+        if (active && loaded) {
+          setDraft(loaded)
+        }
+      })
+      .catch(() => {
+        // Keep the local copy when the refresh fails.
+      })
+
+    return () => {
+      active = false
+    }
+  }, [loadMoveOutSettlement, unitId])
+
   const waterUsed = draft
     ? Math.max(0, draft.closingWaterReading - draft.openingWaterReading)
     : 0
@@ -345,7 +423,29 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
   const totals = draft
     ? computeMoveOutTotals(draft)
     : { totalDeductions: 0, netRefund: 0 }
-  const locked = draft?.status === 'finalized'
+  const locked = draft?.status === 'completed'
+  const settlementStatus = draft?.status ?? 'draft'
+  const statusMeta = settlementStatusMeta[settlementStatus]
+  const canShare = Boolean(draft?.sentToTenantAt)
+  const tenantPhone = normalizeKenyanPhone(draft?.tenantPhone)
+  const whatsappHref = draft
+    ? `https://wa.me/${tenantPhone ?? ''}?text=${encodeURIComponent(
+        [
+          `Hello ${draft.tenantName || 'tenant'},`,
+          `${landlordName} from ${draft.propertyName} here.`,
+          `Your move-out statement for Unit ${draft.unitLabel} is ready.`,
+          `Move-out date: ${formatDate(draft.moveOutDate)}`,
+          `Total deductions: ${formatKes(totals.totalDeductions)}`,
+          totals.netRefund >= 0
+            ? `Net deposit refund: ${formatKes(totals.netRefund)}`
+            : `Balance payable by tenant: ${formatKes(Math.abs(totals.netRefund))}`,
+          '',
+          'Review, acknowledge and download it in your tenant portal:',
+          'https://kodiflow-xi.vercel.app/?tenant=1',
+        ].join('\n'),
+      )}`
+    : ''
+  const [confirmComplete, setConfirmComplete] = useState(false)
 
   function updateReading(
     key:
@@ -356,7 +456,7 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
     value: number,
   ) {
     setDraft((current) => {
-      if (!current || current.status === 'finalized') {
+      if (!current || current.status === 'completed') {
         return current
       }
 
@@ -389,7 +489,7 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
     value: MoveOutSettlement[K],
   ) {
     setDraft((current) =>
-      current && current.status !== 'finalized' ? { ...current, [key]: value } : current,
+      current && current.status !== 'completed' ? { ...current, [key]: value } : current,
     )
     setSavedMessage('')
     setFormError('')
@@ -398,7 +498,7 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
 
   function updateChecklistItem(key: string, patch: Partial<MoveOutChecklistItem>) {
     setDraft((current) =>
-      current && current.status !== 'finalized'
+      current && current.status !== 'completed'
         ? {
             ...current,
             checklist: current.checklist.map((item) =>
@@ -477,6 +577,7 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
 
     setSaving(true)
     setFormError('')
+    const isResend = Boolean(draft?.sentToTenantAt)
 
     try {
       const input = buildInput(mode)
@@ -489,12 +590,48 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
       setConfirmFinalize(false)
       setSavedMessage(
         mode === 'finalized'
-          ? `Settlement finalized. Unit ${saved.unitLabel} is now vacant; payments and the signed lease were preserved.`
-          : 'Move-out settlement draft saved.',
+          ? isResend
+            ? 'Statement updated and re-sent. The tenant must review and acknowledge the new figures.'
+            : `Statement sent to the tenant for review. Unit ${saved.unitLabel} stays occupied until you complete the move-out.`
+          : 'Draft saved. It stays hidden from the tenant until you send it.',
       )
     } catch (error) {
       setFormError(
         error instanceof Error ? error.message : 'Could not save the move-out settlement.',
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleComplete() {
+    if (!draft) {
+      return
+    }
+
+    if (!draft.id || !draft.sentToTenantAt) {
+      setFormError('Send the statement to the tenant before completing the move-out.')
+      return
+    }
+
+    if (!confirmComplete) {
+      setConfirmComplete(true)
+      return
+    }
+
+    setSaving(true)
+    setFormError('')
+
+    try {
+      const saved = await completeMoveOutSettlement(draft.id, draft.unitId)
+      setDraft(saved)
+      setConfirmComplete(false)
+      setSavedMessage(
+        `Move-out completed. Unit ${saved.unitLabel} is now vacant; the settlement, payment history and signed lease were preserved.`,
+      )
+    } catch (error) {
+      setFormError(
+        error instanceof Error ? error.message : 'Could not complete the move-out.',
       )
     } finally {
       setSaving(false)
@@ -559,9 +696,7 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-xs">
-                <StatusBadge tone={locked ? 'success' : 'warning'}>
-                  {locked ? 'Finalized' : 'Draft'}
-                </StatusBadge>
+                <StatusBadge tone={statusMeta.tone}>{statusMeta.label}</StatusBadge>
                 {loading ? (
                   <span className="inline-flex items-center gap-xs text-caption text-text-muted">
                     <Loader2 className="size-3 animate-spin" aria-hidden="true" />
@@ -616,6 +751,75 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
                 />
               </div>
             </div>
+          </section>
+
+          <section
+            aria-label="Statement status"
+            className="rounded-md border border-border bg-background p-md"
+          >
+            <div className="flex flex-wrap items-center gap-xs">
+              {settlementStages.map((label, index) => {
+                const reached = index <= statusMeta.stage
+
+                return (
+                  <span
+                    key={label}
+                    className={`inline-flex items-center gap-xs rounded-full border px-sm py-xs text-caption ${
+                      reached
+                        ? 'border-royal/40 bg-royal/5 text-royal'
+                        : 'border-border bg-surface text-text-muted'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex size-4 items-center justify-center rounded-full text-[10px] ${
+                        reached ? 'bg-royal text-white' : 'bg-surface-subtle text-text-muted'
+                      }`}
+                    >
+                      {index + 1}
+                    </span>
+                    {label}
+                  </span>
+                )
+              })}
+            </div>
+            {settlementStatus === 'finalized' && draft.sentToTenantAt ? (
+              <p className="mt-sm text-caption font-normal text-text-muted">
+                Sent {dateTimeLabel(draft.sentToTenantAt)}. The tenant can review it in
+                their portal; the unit stays occupied until you complete the move-out.
+              </p>
+            ) : null}
+            {settlementStatus === 'acknowledged' ? (
+              <div className="mt-sm rounded-sm border border-accent/30 bg-accent-soft p-sm text-caption text-accent-text">
+                <p>
+                  <span className="font-semibold">
+                    {draft.tenantAcknowledgedName || 'Tenant'}
+                  </span>{' '}
+                  acknowledged this statement
+                  {draft.tenantAcknowledgedAt
+                    ? ` on ${dateTimeLabel(draft.tenantAcknowledgedAt)}`
+                    : ''}
+                  .
+                </p>
+                {draft.tenantNote ? (
+                  <p className="mt-xs font-normal text-text">
+                    Tenant note: {draft.tenantNote}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {settlementStatus === 'completed' ? (
+              <p className="mt-sm text-caption font-normal text-success">
+                Completed for {formatDate(draft.moveOutDate)}. The unit is vacant; this
+                statement, the payment history and the signed lease are preserved.
+              </p>
+            ) : null}
+            {settlementStatus === 'draft' ? (
+              <p className="mt-sm text-caption font-normal text-text-muted">
+                Drafts are private. Finalize and send when the figures are ready for the
+                tenant to review.
+              </p>
+            ) : null}
           </section>
 
           <section
@@ -956,6 +1160,65 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
             </dl>
           </section>
 
+          <section
+            aria-labelledby="move-out-sharing-heading"
+            className="rounded-lg border border-border bg-background p-md sm:p-lg"
+          >
+            <h3 id="move-out-sharing-heading" className="text-label text-text">
+              Share &amp; complete
+            </h3>
+            <p className="mt-xs text-caption font-normal text-text-muted">
+              Send the statement to the tenant, then complete the move-out once they have
+              reviewed it. The unit stays occupied until you complete it.
+            </p>
+            <div className="mt-md flex flex-col gap-sm sm:flex-row">
+              <a
+                href={canShare ? whatsappHref : undefined}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-disabled={!canShare}
+                onClick={(event) => {
+                  if (!canShare) {
+                    event.preventDefault()
+                  }
+                }}
+                className={`focus-ring inline-flex min-h-11 flex-1 items-center justify-center gap-sm rounded-md px-md py-sm text-label font-semibold ${
+                  canShare
+                    ? 'bg-primary text-primary-contrast shadow-card hover:bg-primary-hover'
+                    : 'pointer-events-none border border-border bg-surface text-text-muted opacity-[var(--opacity-disabled)]'
+                }`}
+              >
+                <MessageCircle className="size-4" aria-hidden="true" />
+                Share on WhatsApp
+              </a>
+              <button
+                type="button"
+                onClick={() => void handleComplete()}
+                disabled={saving || !draft.id || !draft.sentToTenantAt || locked}
+                className={`focus-ring inline-flex min-h-11 flex-1 items-center justify-center gap-sm rounded-md border px-md py-sm text-label disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)] ${
+                  confirmComplete
+                    ? 'border-royal bg-royal text-white hover:bg-royal-deep'
+                    : 'border-royal/40 bg-surface text-royal hover:border-royal hover:bg-royal/5'
+                }`}
+              >
+                {saving ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <LogOut className="size-4" aria-hidden="true" />
+                )}
+                {confirmComplete
+                  ? 'Confirm Complete & Mark Vacant'
+                  : 'Complete Move-Out & Mark Unit Vacant'}
+              </button>
+            </div>
+            {confirmComplete ? (
+              <p className="mt-sm rounded-sm border border-royal/30 bg-royal/5 px-sm py-xs text-caption text-royal">
+                This marks Unit {draft.unitLabel} vacant. The settlement, payment history
+                and signed lease stay intact. Press the button again to confirm.
+              </p>
+            ) : null}
+          </section>
+
           {formError ? (
             <p
               role="alert"
@@ -974,9 +1237,9 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
             ) : null}
             {confirmFinalize && !locked ? (
               <p className="mb-sm rounded-sm border border-royal/30 bg-royal/5 px-sm py-xs text-caption text-royal">
-                Finalizing saves the settlement and marks Unit {draft.unitLabel} vacant.
-                Payments and the signed lease stay intact. Press the button again to
-                confirm.
+                {draft.sentToTenantAt
+                  ? `Re-sending resets the tenant acknowledgment so they review the updated figures. Unit ${draft.unitLabel} stays occupied. Press the button again to confirm.`
+                  : `Sending shares the statement with the tenant for review. Unit ${draft.unitLabel} stays occupied until you complete the move-out. Press the button again to confirm.`}
               </p>
             ) : null}
             <div className="flex flex-col gap-sm sm:flex-row sm:items-center sm:justify-between">
@@ -1023,17 +1286,19 @@ export function MoveOutSettlementModal({ unitId, onClose }: MoveOutSettlementMod
                       ) : confirmFinalize ? (
                         <Check className="size-4" aria-hidden="true" />
                       ) : (
-                        <LogOut className="size-4" aria-hidden="true" />
+                        <Send className="size-4" aria-hidden="true" />
                       )}
                       {confirmFinalize
-                        ? 'Confirm Finalize & Vacate'
-                        : 'Finalize Move-Out & Mark Unit Vacant'}
+                        ? 'Confirm Send to Tenant'
+                        : draft.sentToTenantAt
+                          ? 'Update & Re-send to Tenant'
+                          : 'Finalize & Send to Tenant'}
                     </Button>
                   </>
                 ) : (
                   <span className="inline-flex min-h-11 items-center justify-center gap-xs rounded-md border border-success/30 bg-success-soft px-md py-sm text-caption text-success">
                     <BadgeCheck className="size-4" aria-hidden="true" />
-                    Move-out finalized on {formatDate(draft.moveOutDate)}
+                    Move-out completed on {formatDate(draft.moveOutDate)}
                   </span>
                 )}
               </div>

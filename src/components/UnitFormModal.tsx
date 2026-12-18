@@ -30,8 +30,8 @@ import {
   sanitizePhoneInput,
   splitPhoneList,
   validateDocumentUrl,
+  validateIdNumber,
   validateKraPin,
-  validateNationalId,
 } from '../lib/validation'
 import type { Unit, UnitStatus, VacateSettlementResult } from '../types/kodi'
 
@@ -463,7 +463,7 @@ export function UnitFormModal({ unitId, prefill, onClose }: UnitFormModalProps) 
       nextErrors.secondaryPhones = `"${invalidSecondary}" is not a valid Kenyan mobile number.`
     }
 
-    const nationalIdError = validateNationalId(nationalId)
+    const nationalIdError = validateIdNumber(nationalId)
 
     if (nationalIdError) {
       nextErrors.nationalId = nationalIdError
@@ -595,6 +595,7 @@ export function UnitFormModal({ unitId, prefill, onClose }: UnitFormModalProps) 
     'focus-ring mt-xs w-full rounded-sm border bg-background px-sm py-sm text-label text-text placeholder:text-text-muted'
   const inputOk = 'border-border hover:border-secondary/40'
   const inputError = 'border-danger hover:border-danger focus-ring-danger'
+  const liveNationalIdError = validateIdNumber(nationalId)
 
   return (
     <div className="fixed inset-0 z-[75] flex items-center justify-center p-md">
@@ -1450,20 +1451,26 @@ export function UnitFormModal({ unitId, prefill, onClose }: UnitFormModalProps) 
                   id="unit-national-id"
                   value={nationalId}
                   onChange={(event) => {
-                    setNationalId(sanitizeDigitsInput(event.target.value, 9))
+                    setNationalId(event.target.value)
                     clearError('nationalId')
                   }}
                   inputMode="numeric"
+                  maxLength={10}
+                  autoComplete="off"
                   placeholder="e.g. 12345678"
-                  aria-invalid={Boolean(errors.nationalId)}
-                  aria-describedby={errors.nationalId ? 'unit-national-id-error' : undefined}
+                  aria-invalid={Boolean(liveNationalIdError || errors.nationalId)}
+                  aria-describedby={
+                    liveNationalIdError || errors.nationalId
+                      ? 'unit-national-id-error'
+                      : undefined
+                  }
                   className={`${inputBase} font-mono tabular-nums ${
-                    errors.nationalId ? inputError : inputOk
+                    liveNationalIdError || errors.nationalId ? inputError : inputOk
                   }`}
                 />
-                {errors.nationalId ? (
+                {liveNationalIdError || errors.nationalId ? (
                   <p id="unit-national-id-error" className="mt-xs text-caption text-danger">
-                    {errors.nationalId}
+                    {liveNationalIdError ?? errors.nationalId}
                   </p>
                 ) : null}
               </div>

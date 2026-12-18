@@ -534,7 +534,11 @@ export interface SaveTenancyAgreementInput {
   openingElectricityReading: number
 }
 
-export type MoveOutSettlementStatus = 'draft' | 'finalized'
+export type MoveOutSettlementStatus =
+  | 'draft'
+  | 'finalized'
+  | 'acknowledged'
+  | 'completed'
 
 export interface MoveOutChecklistItem {
   key: string
@@ -569,6 +573,10 @@ export interface MoveOutSettlement {
   netRefund: number
   checklist: MoveOutChecklistItem[]
   status: MoveOutSettlementStatus
+  sentToTenantAt: string | null
+  tenantAcknowledgedAt: string | null
+  tenantAcknowledgedName: string
+  tenantNote: string
   createdAt: string
   updatedAt: string
 }

@@ -111,16 +111,26 @@ export function normalizePersonName(value: string): string {
     .trim()
 }
 
-export function validateNationalId(value: string): string | null {
+export function validateIdNumber(value: string): string | null {
   const trimmed = value.trim()
 
   if (!trimmed) {
     return null
   }
 
-  return NATIONAL_ID_PATTERN.test(trimmed)
-    ? null
-    : 'National ID must be 7 to 9 digits (numbers only).'
+  if (/[^0-9]/.test(trimmed)) {
+    return 'Letters and symbols are not allowed. Enter digits only (6 to 10 digits).'
+  }
+
+  if (trimmed.length < 6 || trimmed.length > 10) {
+    return 'Enter a valid ID number (6 to 10 digits).'
+  }
+
+  return null
+}
+
+export function validateNationalId(value: string): string | null {
+  return validateIdNumber(value)
 }
 
 export function validateKraPin(value: string): string | null {
