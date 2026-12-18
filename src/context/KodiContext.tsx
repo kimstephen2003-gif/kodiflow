@@ -29,6 +29,11 @@ import {
   type MasterUtilityBillRow,
 } from '../lib/utilityReconciliation'
 import {
+  normalizeRentalApplicationStatus,
+  rentalApplicationFromRow,
+  type RentalApplicationRow,
+} from '../lib/vacantListings'
+import {
   tenancyAgreementFromRow,
   type TenancyAgreementRow,
 } from '../lib/tenancyAgreement'
@@ -67,6 +72,8 @@ import type {
   PropertyMetrics,
   RapidMeterReadingInput,
   RecordPaymentInput,
+  RentalApplication,
+  RentalApplicationStatus,
   ResetTenantAccountInput,
   Role,
   SaveMasterUtilityBillInput,
@@ -75,6 +82,7 @@ import type {
   SettlementType,
   SubmitMaintenanceTicketInput,
   SubmitMeterReadingInput,
+  SubmitRentalApplicationInput,
   TenancyAgreement,
   Unit,
   UnitBilling,
@@ -94,6 +102,11 @@ export type AuthMode = 'signin' | 'signup'
 export interface TenantPortalRequest {
   unitId?: string
   phone?: string
+}
+
+export interface PublicListingRequest {
+  ownerId?: string
+  unitId?: string
 }
 
 export interface KodiContextValue {
@@ -152,11 +165,21 @@ export interface KodiContextValue {
   saveMasterUtilityBill: (
     input: SaveMasterUtilityBillInput,
   ) => Promise<MasterUtilityBill>
+  rentalApplications: RentalApplication[]
+  submitRentalApplication: (
+    input: SubmitRentalApplicationInput,
+  ) => Promise<{ id: string; status: RentalApplicationStatus }>
+  updateRentalApplicationStatus: (
+    applicationId: string,
+    status: RentalApplicationStatus,
+  ) => Promise<void>
   submitMaintenanceTicket: (input: SubmitMaintenanceTicketInput) => MaintenanceTicket
   updateMaintenanceTicket: (ticketId: string, input: UpdateMaintenanceTicketInput) => void
   tenantPortal: TenantPortalRequest | null
   openTenantPortal: (request?: TenantPortalRequest) => void
   closeTenantPortal: () => void
+  publicListing: PublicListingRequest | null
+  closePublicListing: () => void
   verifiedTenantPhone: string | null
   loadVerifiedTenantPortal: (phone: string, secret: string) => Promise<void>
   clearVerifiedTenantPortal: () => void
@@ -416,6 +439,23 @@ function readInitialTenantPortalRequest(): TenantPortalRequest | null {
   }
 
   return null
+}
+
+function readInitialListingRequest(): PublicListingRequest | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  const params = new URLSearchParams(window.location.search)
+
+  if (params.get('listings') !== '1') {
+    return null
+  }
+
+  return {
+    ownerId: params.get('owner') || undefined,
+    unitId: params.get('unit') || undefined,
+  }
 }
 
 function readInitialReceiptId(): string | null {
@@ -1343,6 +1383,7 @@ interface CloudSnapshot {
   tenancyAgreements?: TenancyAgreement[]
   moveOutSettlements?: MoveOutSettlement[]
   masterUtilityBills?: MasterUtilityBill[]
+  rentalApplications?: RentalApplication[]
 }
 
 async function fetchOwnerAccounts(
@@ -1474,6 +1515,8 @@ async function fetchCloudSnapshot(
   let settlementsLoaded = false
   let masterBillRows: MasterUtilityBillRow[] = []
   let masterBillsLoaded = false
+  let applicationRows: RentalApplicationRow[] = []
+  let applicationsLoaded = false
 
   if (propertyIds.length > 0) {
     const [
@@ -1485,6 +1528,7 @@ async function fetchCloudSnapshot(
       tenancyResult,
       settlementResult,
       masterBillResult,
+      applicationResult,
     ] = await Promise.all([
       client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
       client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
@@ -1512,6 +1556,11 @@ async function fetchCloudSnapshot(
         .order('created_at', { ascending: false }),
       client
         .from('master_utility_bills')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false }),
+      client
+        .from('rental_applications')
         .select('*')
         .eq('user_id', userId)
         .order('created_at', { ascending: false }),
@@ -1571,6 +1620,11 @@ async function fetchCloudSnapshot(
       masterBillRows = (masterBillResult.data ?? []) as MasterUtilityBillRow[]
       masterBillsLoaded = true
     }
+
+    if (!applicationResult.error) {
+      applicationRows = (applicationResult.data ?? []) as RentalApplicationRow[]
+      applicationsLoaded = true
+    }
   }
 
   return {
@@ -1591,6 +1645,9 @@ async function fetchCloudSnapshot(
       : undefined,
     masterUtilityBills: masterBillsLoaded
       ? masterBillRows.map(masterUtilityBillFromRow)
+      : undefined,
+    rentalApplications: applicationsLoaded
+      ? applicationRows.map(rentalApplicationFromRow)
       : undefined,
   }
 }
@@ -1680,6 +1737,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [tenancyAgreements, setTenancyAgreements] = useState<TenancyAgreement[]>([])
   const [moveOutSettlements, setMoveOutSettlements] = useState<MoveOutSettlement[]>([])
   const [masterUtilityBills, setMasterUtilityBills] = useState<MasterUtilityBill[]>([])
+  const [rentalApplications, setRentalApplications] = useState<RentalApplication[]>([])
   const [caretakerStaff, setCaretakerStaff] = useState<CaretakerStaff[]>([])
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([])
   const [caretakerSessionState, setCaretakerSessionState] = useState<
@@ -1687,6 +1745,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   >(null)
   const [tenantPortal, setTenantPortal] = useState<TenantPortalRequest | null>(
     readInitialTenantPortalRequest,
+  )
+  const [publicListing, setPublicListing] = useState<PublicListingRequest | null>(
+    readInitialListingRequest,
   )
   const [verifiedTenantPhone, setVerifiedTenantPhone] = useState<string | null>(null)
   const [receiptPaymentId, setReceiptPaymentId] = useState<string | null>(
@@ -1979,6 +2040,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setTenancyAgreements([])
     setMoveOutSettlements([])
     setMasterUtilityBills([])
+    setRentalApplications([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -2043,6 +2105,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           setTenancyAgreements([])
           setMoveOutSettlements([])
           setMasterUtilityBills([])
+          setRentalApplications([])
           setCaretakerStaff([])
           setAuditLog([])
           setOpeningArrears({})
@@ -2075,6 +2138,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
         if (snapshot.masterUtilityBills) {
           setMasterUtilityBills(snapshot.masterUtilityBills)
+        }
+
+        if (snapshot.rentalApplications) {
+          setRentalApplications(snapshot.rentalApplications)
         }
 
         if (snapshot.caretakerStaff) {
@@ -2842,6 +2909,15 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const closePublicListing = useCallback(() => {
+    setPublicListing(null)
+    updateUrlParams((params) => {
+      params.delete('listings')
+      params.delete('owner')
+      params.delete('unit')
+    })
+  }, [])
+
   // Signed-out tenants never read the portfolio directly. Their unit,
   // building, payments, and repair tickets come from one server-side scoped
   // RPC that re-checks the phone + secret pair.
@@ -3439,6 +3515,117 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       return saved
     },
     [activeProperty.id, logAudit, masterUtilityBills, user],
+  )
+
+  const submitRentalApplication = useCallback(
+    async (
+      input: SubmitRentalApplicationInput,
+    ): Promise<{ id: string; status: RentalApplicationStatus }> => {
+      const name = input.applicantName.trim()
+      const phone = input.applicantPhone.trim()
+
+      if (name.length < 2) {
+        throw new Error('Enter the applicant full name.')
+      }
+
+      if (phone.replace(/\D/g, '').length < 9) {
+        throw new Error('Enter a valid applicant phone number.')
+      }
+
+      const occupants = Math.min(50, Math.max(1, Math.round(input.occupants ?? 1)))
+
+      if (!supabase) {
+        // Demo Mode: mock applications stay in local state, never Supabase.
+        const now = new Date().toISOString()
+        const unit = findUnit(workspaces, input.unitId)
+        const property = findProperty(workspaces, input.unitId)
+        const application: RentalApplication = {
+          id: createUuid(),
+          unitId: input.unitId,
+          userId: user?.id ?? activeWorkspace.id,
+          propertyName: property?.name ?? activeProperty.name,
+          unitLabel: unit?.unitNumber ?? '',
+          applicantName: name,
+          applicantPhone: phone,
+          applicantEmail: input.applicantEmail?.trim() ?? '',
+          idNumber: input.idNumber?.trim() ?? '',
+          occupation: input.occupation?.trim() ?? '',
+          preferredMoveIn: input.preferredMoveIn || null,
+          occupants,
+          notes: input.notes?.trim() ?? '',
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+        }
+
+        setRentalApplications((current) => [application, ...current])
+        return { id: application.id, status: 'pending' }
+      }
+
+      const { data, error } = await supabase.rpc('submit_rental_application', {
+        p_unit_id: input.unitId,
+        p_applicant_name: name,
+        p_applicant_phone: phone,
+        p_applicant_email: input.applicantEmail?.trim() || null,
+        p_id_number: input.idNumber?.trim() || null,
+        p_occupation: input.occupation?.trim() || null,
+        p_preferred_move_in: input.preferredMoveIn || null,
+        p_occupants: occupants,
+        p_notes: input.notes?.trim() || null,
+      })
+
+      if (error) {
+        throw new Error(error.message)
+      }
+
+      const record = (data ?? {}) as { id?: string; status?: string }
+
+      return {
+        id: record.id ?? '',
+        status: normalizeRentalApplicationStatus(record.status ?? 'pending'),
+      }
+    },
+    [activeProperty.name, activeWorkspace.id, user, workspaces],
+  )
+
+  const updateRentalApplicationStatus = useCallback(
+    async (
+      applicationId: string,
+      status: RentalApplicationStatus,
+    ): Promise<void> => {
+      const existing = rentalApplications.find(
+        (application) => application.id === applicationId,
+      )
+
+      if (!existing) {
+        throw new Error('Application not found.')
+      }
+
+      const updatedAt = new Date().toISOString()
+
+      setRentalApplications((current) =>
+        current.map((application) =>
+          application.id === applicationId ? { ...application, status, updatedAt } : application,
+        ),
+      )
+
+      if (supabase && user) {
+        const { error } = await supabase
+          .from('rental_applications')
+          .update({ status, updated_at: updatedAt })
+          .eq('id', applicationId)
+
+        if (error) {
+          setRentalApplications((current) =>
+            current.map((application) =>
+              application.id === applicationId ? existing : application,
+            ),
+          )
+          throw new Error(`Application status could not be saved: ${error.message}`)
+        }
+      }
+    },
+    [rentalApplications, user],
   )
 
   const openReceipt = useCallback((paymentId: string) => {
@@ -5573,6 +5760,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setTenancyAgreements([])
     setMoveOutSettlements([])
     setMasterUtilityBills([])
+    setRentalApplications([])
     setOpeningArrears({})
     setActiveWorkspaceId('')
     setActivePropertyId('')
@@ -5621,6 +5809,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setTenancyAgreements([])
       setMoveOutSettlements([])
       setMasterUtilityBills([])
+      setRentalApplications([])
       setCaretakerStaff([])
       setAuditLog([])
       setCaretakerSessionState(null)
@@ -5655,6 +5844,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         auditResult,
         settlementResult,
         masterBillResult,
+        applicationResult,
       ] = await Promise.all([
         client.from('units').delete().in('property_id', propertyIds),
         client.from('payments').delete().in('property_id', propertyIds),
@@ -5663,6 +5853,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         client.from('activity_audit_logs').delete().in('property_id', propertyIds),
         client.from('move_out_settlements').delete().eq('user_id', userId),
         client.from('master_utility_bills').delete().eq('user_id', userId),
+        client.from('rental_applications').delete().eq('user_id', userId),
       ])
       const caretakerResult = await deleteCaretakerStaffForBuildings(
         client,
@@ -5678,6 +5869,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         missingTableError(caretakerResult.error) ??
         missingTableError(settlementResult.error) ??
         missingTableError(masterBillResult.error) ??
+        missingTableError(applicationResult.error) ??
         missingTableError(auditResult.error)
 
       if (cleanupError) {
@@ -5715,6 +5907,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setTenancyAgreements([])
     setMoveOutSettlements([])
     setMasterUtilityBills([])
+    setRentalApplications([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -5774,11 +5967,16 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     masterUtilityBills,
     getMasterUtilityBill,
     saveMasterUtilityBill,
+    rentalApplications,
+    submitRentalApplication,
+    updateRentalApplicationStatus,
     submitMaintenanceTicket,
     updateMaintenanceTicket,
     tenantPortal,
     openTenantPortal,
     closeTenantPortal,
+    publicListing,
+    closePublicListing,
     verifiedTenantPhone,
     loadVerifiedTenantPortal,
     clearVerifiedTenantPortal,

@@ -11,6 +11,7 @@ import { CaretakerView } from './pages/CaretakerView'
 import { LandlordDashboard } from './pages/LandlordDashboard'
 import { LandingShowcase } from './pages/LandingShowcase'
 import { TenantPortal } from './pages/TenantPortal'
+import { VacantListingsPage } from './pages/VacantListingsPage'
 
 function App() {
   const {
@@ -25,6 +26,7 @@ function App() {
     receiptPaymentId,
     closeReceipt,
     tenantPortal,
+    publicListing,
   } = useKodi()
   const effectivePage = caretakerLocked ? 'workspace' : activePage
   const effectiveRole = caretakerLocked ? 'caretaker' : activeRole
@@ -80,6 +82,16 @@ function App() {
           paymentId={receiptPaymentId ?? undefined}
           onClose={closeReceipt}
         />
+      </MotionConfig>
+    )
+  }
+
+  if (publicListing) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <SmoothScroll>
+          <VacantListingsPage />
+        </SmoothScroll>
       </MotionConfig>
     )
   }

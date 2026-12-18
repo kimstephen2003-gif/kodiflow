@@ -28,6 +28,7 @@ import {
   Eye,
   FilePenLine,
   Gauge,
+  Inbox,
   KeyRound,
   Landmark,
   Layers,
@@ -45,6 +46,7 @@ import {
   Search,
   Send,
   Settings,
+  Share2,
   ShieldAlert,
   TrendingUp,
   UserRound,
@@ -76,6 +78,8 @@ import { StatusBadge, type BadgeTone } from '../components/StatusBadge'
 import { TenancyAgreementModal } from '../components/TenancyAgreementModal'
 import { UnitFormModal } from '../components/UnitFormModal'
 import { UtilityReconciliationCard } from '../components/UtilityReconciliationCard'
+import { RentalApplicationsModal } from '../components/RentalApplicationsModal'
+import { VacantListingShareModal } from '../components/VacantListingShareModal'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber, getInitials } from '../lib/format'
 import { normalizeKenyanPhone, sanitizeAmountInput } from '../lib/validation'
@@ -91,6 +95,7 @@ import type {
   MonthlyTrend,
   Payment,
   Property,
+  RentalApplication,
   UnitBilling,
 } from '../types/kodi'
 
@@ -3976,6 +3981,9 @@ interface CompactUnitStatusCardProps {
   onSendReminder: (billing: UnitBilling) => void
   onViewReceipt: (billing: UnitBilling) => void
   onTenancy: (billing: UnitBilling) => void
+  onShareVacancies: () => void
+  onOpenApplications: () => void
+  pendingApplications: number
   onAddUnit: () => void
   onBulkAdd: () => void
   onOpenLedger: () => void
@@ -3993,6 +4001,9 @@ function CompactUnitStatusCard({
   onSendReminder,
   onViewReceipt,
   onTenancy,
+  onShareVacancies,
+  onOpenApplications,
+  pendingApplications,
   onAddUnit,
   onBulkAdd,
   onOpenLedger,
@@ -4014,6 +4025,27 @@ function CompactUnitStatusCard({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-xs">
+            <button
+              type="button"
+              onClick={onShareVacancies}
+              className="focus-ring inline-flex min-h-9 items-center gap-xs rounded-sm border border-royal/40 bg-royal/5 px-sm py-xs text-caption text-royal hover:border-royal hover:bg-royal/10"
+            >
+              <Share2 className="size-3.5" aria-hidden="true" />
+              Share Vacant Link
+            </button>
+            <button
+              type="button"
+              onClick={onOpenApplications}
+              className="focus-ring relative inline-flex min-h-9 items-center gap-xs rounded-sm border border-border bg-surface px-sm py-xs text-caption text-text hover:border-royal/60 hover:bg-surface-subtle"
+            >
+              <Inbox className="size-3.5" aria-hidden="true" />
+              Applications
+              {pendingApplications > 0 ? (
+                <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-electric px-xs text-[10px] font-semibold text-white">
+                  {pendingApplications}
+                </span>
+              ) : null}
+            </button>
             <button
               type="button"
               onClick={onAddUnit}
@@ -4219,6 +4251,7 @@ export function LandlordDashboard() {
     payments,
     expenses,
     maintenanceTickets,
+    rentalApplications,
     deleteExpense,
     deleteUnit,
     inspectUnitId,
@@ -4268,6 +4301,12 @@ export function LandlordDashboard() {
     unitId: null,
   })
   const [tenancyUnitId, setTenancyUnitId] = useState<string | null>(null)
+  const [vacantShareOpen, setVacantShareOpen] = useState(false)
+  const [applicationsOpen, setApplicationsOpen] = useState(false)
+  const [applicationPrefill, setApplicationPrefill] = useState<{
+    tenantName: string
+    tenantPhone: string
+  } | null>(null)
   const [billingCycleOpen, setBillingCycleOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [statementPrintOpen, setStatementPrintOpen] = useState(false)
@@ -4409,6 +4448,21 @@ export function LandlordDashboard() {
 
   function openUnit(billing: UnitBilling) {
     setUnitModal({ open: true, unitId: billing.unit.id })
+  }
+
+  const pendingApplications = rentalApplications.filter(
+    (application) =>
+      application.status === 'pending' &&
+      activeProperty.units.some((unit) => unit.id === application.unitId),
+  ).length
+
+  function handleApproveApplication(application: RentalApplication) {
+    setApplicationsOpen(false)
+    setApplicationPrefill({
+      tenantName: application.applicantName,
+      tenantPhone: application.applicantPhone,
+    })
+    setUnitModal({ open: true, unitId: application.unitId })
   }
 
   const hasCarriedArrears = (billing: UnitBilling) =>
@@ -5245,6 +5299,9 @@ export function LandlordDashboard() {
             onSendReminder={() => setRemindersOpen(true)}
             onViewReceipt={handleViewReceipt}
             onTenancy={(billing) => setTenancyUnitId(billing.unit.id)}
+            onShareVacancies={() => setVacantShareOpen(true)}
+            onOpenApplications={() => setApplicationsOpen(true)}
+            pendingApplications={pendingApplications}
             onAddUnit={() => setUnitModal({ open: true, unitId: null })}
             onBulkAdd={() => setBulkUnitsOpen(true)}
             onOpenLedger={() => setLedgerOpen(true)}
@@ -5577,6 +5634,22 @@ export function LandlordDashboard() {
                     )
                   })}
                 </div>
+                <Button
+                  variant="secondary"
+                  onClick={() => setVacantShareOpen(true)}
+                  className="shrink-0"
+                >
+                  <Share2 className="size-4" aria-hidden="true" />
+                  Share Vacant Link
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => setApplicationsOpen(true)}
+                  className="shrink-0"
+                >
+                  <Inbox className="size-4" aria-hidden="true" />
+                  Applications{pendingApplications > 0 ? ` (${pendingApplications})` : ''}
+                </Button>
                 <Button
                   onClick={() => setUnitModal({ open: true, unitId: null })}
                   className="shrink-0"
@@ -5992,9 +6065,13 @@ export function LandlordDashboard() {
         ) : null}
         {unitModal.open ? (
           <UnitFormModal
-            key={`unit-form-modal-${unitModal.unitId ?? 'new'}`}
+            key={`unit-form-modal-${unitModal.unitId ?? 'new'}-${applicationPrefill?.tenantName ?? ''}`}
             unitId={unitModal.unitId}
-            onClose={() => setUnitModal({ open: false, unitId: null })}
+            prefill={applicationPrefill ?? undefined}
+            onClose={() => {
+              setUnitModal({ open: false, unitId: null })
+              setApplicationPrefill(null)
+            }}
           />
         ) : null}
         {tenancyUnitId ? (
@@ -6002,6 +6079,19 @@ export function LandlordDashboard() {
             key={`tenancy-modal-${tenancyUnitId}`}
             unitId={tenancyUnitId}
             onClose={() => setTenancyUnitId(null)}
+          />
+        ) : null}
+        {vacantShareOpen ? (
+          <VacantListingShareModal
+            key="vacant-listing-share-modal"
+            onClose={() => setVacantShareOpen(false)}
+          />
+        ) : null}
+        {applicationsOpen ? (
+          <RentalApplicationsModal
+            key="rental-applications-modal"
+            onClose={() => setApplicationsOpen(false)}
+            onApprove={handleApproveApplication}
           />
         ) : null}
         {billingCycleOpen ? (

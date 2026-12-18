@@ -621,6 +621,55 @@ export interface SaveMasterUtilityBillInput {
   notes: string
 }
 
+export type RentalApplicationStatus = 'pending' | 'approved' | 'declined'
+
+export interface PublicVacantUnit {
+  unitId: string
+  userId: string | null
+  propertyName: string
+  unitLabel: string
+  unitType: string
+  floor: number
+  monthlyRent: number
+  deposit: number
+  waterRate: number
+  electricityRate: number
+  electricityBillingMode: BillingMode
+  fixedElectricityFee: number
+  garbageFee: number
+}
+
+export interface RentalApplication {
+  id: string
+  unitId: string
+  userId: string | null
+  propertyName: string
+  unitLabel: string
+  applicantName: string
+  applicantPhone: string
+  applicantEmail: string
+  idNumber: string
+  occupation: string
+  preferredMoveIn: string | null
+  occupants: number
+  notes: string
+  status: RentalApplicationStatus
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SubmitRentalApplicationInput {
+  unitId: string
+  applicantName: string
+  applicantPhone: string
+  applicantEmail?: string
+  idNumber?: string
+  occupation?: string
+  preferredMoveIn?: string | null
+  occupants?: number
+  notes?: string
+}
+
 export const MOVE_IN_CHECKLIST_LABELS: { key: string; label: string }[] = [
   { key: 'walls_paint', label: 'Walls & Paint' },
   { key: 'doors_locks_keys', label: 'Doors, Locks & Keys' },

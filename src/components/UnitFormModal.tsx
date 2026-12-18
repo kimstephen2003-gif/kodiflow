@@ -37,6 +37,7 @@ import type { Unit, UnitStatus, VacateSettlementResult } from '../types/kodi'
 
 interface UnitFormModalProps {
   unitId?: string | null
+  prefill?: { tenantName?: string; tenantPhone?: string }
   onClose: () => void
 }
 
@@ -127,7 +128,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
   })
 }
 
-export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
+export function UnitFormModal({ unitId, prefill, onClose }: UnitFormModalProps) {
   const {
     activeProperty,
     activeWorkspace,
@@ -153,9 +154,15 @@ export function UnitFormModal({ unitId, onClose }: UnitFormModalProps) {
   const [type, setType] = useState(existing?.type ?? 'Bedsitter')
   const [rent, setRent] = useState(existing ? String(existing.rentAmount) : '')
   const [deposit, setDeposit] = useState(existing ? String(existing.depositAmount) : '')
-  const [status, setStatus] = useState<UnitStatus>(existing?.status ?? 'vacant')
-  const [tenantName, setTenantName] = useState(existing?.tenantName ?? '')
-  const [tenantPhone, setTenantPhone] = useState(existing?.tenantPhone ?? '')
+  const [status, setStatus] = useState<UnitStatus>(
+    prefill?.tenantName ? 'occupied' : (existing?.status ?? 'vacant'),
+  )
+  const [tenantName, setTenantName] = useState(
+    existing?.tenantName ?? prefill?.tenantName ?? '',
+  )
+  const [tenantPhone, setTenantPhone] = useState(
+    existing?.tenantPhone ?? prefill?.tenantPhone ?? '',
+  )
   const [secondaryPhones, setSecondaryPhones] = useState(
     existing?.secondaryPhones.join(', ') ?? '',
   )
