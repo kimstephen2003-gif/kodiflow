@@ -381,6 +381,30 @@
   display: none;
 }
 
+/* Thin scrollbar that blends into the Indigo Royal desktop sidebar. */
+.royal-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+
+.royal-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.royal-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.royal-scrollbar::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.royal-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.4);
+}
+
 .touch-target {
   min-height: 2.75rem;
   min-width: 2.75rem;

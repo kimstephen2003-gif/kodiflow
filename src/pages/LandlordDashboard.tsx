@@ -3454,7 +3454,7 @@ function DesktopSidebar({
   ]
 
   return (
-    <aside className="hidden bg-royal text-royal-contrast lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col">
+    <aside className="hidden bg-royal text-royal-contrast lg:flex lg:h-full lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:overscroll-contain">
       <div className="flex items-center gap-sm px-lg pb-md pt-lg">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-white/15 font-display text-section font-bold text-white">
           K
@@ -3504,7 +3504,7 @@ function DesktopSidebar({
         {portfolioOpen ? (
           <div
             id="desktop-portfolio-panel"
-            className="mt-sm max-h-72 overflow-y-auto rounded-md border border-white/15 bg-royal-deep p-xs"
+            className="royal-scrollbar mt-sm max-h-72 overflow-y-auto overscroll-contain rounded-md border border-white/15 bg-royal-deep p-xs"
           >
             <p className="px-sm py-xs text-[10px] uppercase tracking-[0.14em] text-royal-muted">
               Workspaces
@@ -3566,7 +3566,7 @@ function DesktopSidebar({
 
       <nav
         aria-label="Workspace sections"
-        className="no-scrollbar mt-md flex-1 overflow-y-auto px-md pb-md"
+        className="royal-scrollbar mt-md min-h-0 flex-1 overflow-y-auto overscroll-contain px-md pb-md"
       >
         {navGroups.map((group) => (
           <div key={group.label} className="mb-md">
@@ -4315,6 +4315,7 @@ export function LandlordDashboard() {
   const workspaceMenuRef = useRef<HTMLDivElement>(null)
   const unitsSectionRef = useRef<HTMLElement>(null)
   const desktopUnitsRef = useRef<HTMLDivElement>(null)
+  const mainRef = useRef<HTMLDivElement>(null)
 
   const closeStatementPrint = useCallback(() => setStatementPrintOpen(false), [])
 
@@ -4508,6 +4509,7 @@ export function LandlordDashboard() {
   function handleOpenOverview() {
     setFilter('all')
     setDashboardSection('overview')
+    resetDesktopMainScroll()
   }
 
   function handleOpenUnits() {
@@ -4521,6 +4523,17 @@ export function LandlordDashboard() {
     setDashboardSection('overview')
     focusDashboardUnits()
     desktopUnitsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  // On desktop the workspace scrolls inside the main panel, not the document,
+  // so tab changes reset that panel. Mobile keeps normal document scrolling.
+  function resetDesktopMainScroll() {
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(min-width: 1024px)').matches
+    ) {
+      mainRef.current?.scrollTo({ top: 0 })
+    }
   }
 
   function handleFollowUp(billing: UnitBilling) {
@@ -4669,19 +4682,23 @@ export function LandlordDashboard() {
         : 'primary'
 
   return (
-    <div className="lg:pl-64">
-      {createPortal(
-        <DesktopSidebar
-          section={section}
-          filter={filter}
-          unitsFocused={dashboardUnitsFocus}
-          onOverview={handleOpenOverview}
-          onUnits={handleOpenUnits}
-          onTenants={handleOpenTenants}
-          onSelectSection={setDashboardSection}
-        />,
-        document.body,
-      )}
+    <div className="lg:flex lg:h-screen lg:h-dvh lg:overflow-hidden">
+      <DesktopSidebar
+        section={section}
+        filter={filter}
+        unitsFocused={dashboardUnitsFocus}
+        onOverview={handleOpenOverview}
+        onUnits={handleOpenUnits}
+        onTenants={handleOpenTenants}
+        onSelectSection={(next) => {
+          setDashboardSection(next)
+          resetDesktopMainScroll()
+        }}
+      />
+      <div
+        ref={mainRef}
+        className="lg:h-full lg:min-w-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain"
+      >
       <div className="mx-auto max-w-page px-md py-xl lg:px-lg lg:py-2xl">
       <header className="border-b border-border pb-lg lg:flex lg:flex-wrap lg:items-center lg:justify-between lg:gap-md">
         <div className="flex flex-col gap-md sm:flex-row sm:items-start sm:justify-between lg:min-w-[16rem] lg:flex-1">
@@ -6158,6 +6175,7 @@ export function LandlordDashboard() {
       {statementPrintOpen ? (
         <OwnerStatementPrintDocument onDone={closeStatementPrint} />
       ) : null}
+      </div>
       </div>
     </div>
   )
