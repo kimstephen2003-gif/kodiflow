@@ -3,7 +3,8 @@ import { motion } from 'motion/react'
 import { CalendarDays, CircleCheck, X } from 'lucide-react'
 import { Button } from './Button'
 import { StatusBadge } from './StatusBadge'
-import { useKodi } from '../context/KodiContext'
+import { currentBillingPeriod, useKodi } from '../context/KodiContext'
+import { billingPeriodLabel, nextBillingPeriod } from '../lib/billingRollover'
 import { formatKes } from '../lib/format'
 import type { BillingCycleSummary } from '../types/kodi'
 
@@ -14,10 +15,17 @@ interface BillingCycleModalProps {
 type RolloverStatus = 'idle' | 'rolling' | 'done'
 
 export function BillingCycleModal({ onClose }: BillingCycleModalProps) {
-  const { previewBillingCycle, startNewBillingCycle } = useKodi()
+  const { activeProperty, previewBillingCycle, startNewBillingCycle } = useKodi()
   const [summary] = useState<BillingCycleSummary>(() => previewBillingCycle())
   const [status, setStatus] = useState<RolloverStatus>('idle')
   const [error, setError] = useState('')
+  const currentPeriod = currentBillingPeriod()
+  const nextPeriod = nextBillingPeriod(currentPeriod)
+  const activePeriod = activeProperty.currentBillingPeriod
+  const canOfferNext = !activePeriod || activePeriod >= currentPeriod
+  const [selectedPeriod, setSelectedPeriod] = useState(currentPeriod)
+  const [earlyConfirmed, setEarlyConfirmed] = useState(false)
+  const isEarlyRollover = selectedPeriod !== currentPeriod
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -35,7 +43,7 @@ export function BillingCycleModal({ onClose }: BillingCycleModalProps) {
     setError('')
 
     try {
-      await startNewBillingCycle()
+      await startNewBillingCycle(selectedPeriod)
       setStatus('done')
     } catch (rolloverError) {
       setError(
@@ -48,7 +56,10 @@ export function BillingCycleModal({ onClose }: BillingCycleModalProps) {
   }
 
   const unpaidUnits = summary.units.filter((unit) => unit.arrearsRollingForward > 0)
-  const canRollover = summary.occupiedUnits > 0 && status !== 'rolling'
+  const canRollover =
+    summary.occupiedUnits > 0 &&
+    status !== 'rolling' &&
+    (!isEarlyRollover || earlyConfirmed)
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-md">
@@ -104,10 +115,9 @@ export function BillingCycleModal({ onClose }: BillingCycleModalProps) {
               <CircleCheck className="size-8 text-success" aria-hidden="true" />
               <p className="mt-sm text-section text-primary">Billing cycle closed</p>
               <p className="mt-xs text-caption text-text-muted">
-                {summary.propertyName} rolled into a new month with{' '}
+                {summary.propertyName} rolled into {billingPeriodLabel(selectedPeriod)} with{' '}
                 {formatKes(summary.totalArrearsRollingForward)} carried forward across{' '}
-                {unpaidUnits.length}{' '}
-                {unpaidUnits.length === 1 ? 'unit' : 'units'}.
+                {unpaidUnits.length} {unpaidUnits.length === 1 ? 'unit' : 'units'}.
               </p>
             </div>
             <p className="rounded-sm border border-border bg-background p-sm text-caption text-text-muted">
@@ -148,6 +158,97 @@ export function BillingCycleModal({ onClose }: BillingCycleModalProps) {
                 </p>
               </div>
             </div>
+
+            <fieldset className="rounded-md border border-border bg-background p-md">
+              <legend className="px-xs text-caption text-text-muted">
+                Roll into period
+              </legend>
+              <div className="mt-xs grid gap-sm sm:grid-cols-2">
+                <label
+                  className={`focus-ring flex cursor-pointer items-start gap-sm rounded-md border p-sm ${
+                    selectedPeriod === currentPeriod
+                      ? 'border-royal/50 bg-royal/5'
+                      : 'border-border bg-surface hover:border-royal/40'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="rollover-period"
+                    value={currentPeriod}
+                    checked={selectedPeriod === currentPeriod}
+                    onChange={() => {
+                      setSelectedPeriod(currentPeriod)
+                      setEarlyConfirmed(false)
+                      setError('')
+                    }}
+                    className="mt-0.5 accent-[#2563EB]"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-label text-text">{currentPeriod}</span>
+                    <span className="block text-caption font-normal text-text-muted">
+                      This month · normal rollover
+                    </span>
+                  </span>
+                </label>
+                <label
+                  className={`focus-ring flex items-start gap-sm rounded-md border p-sm ${
+                    canOfferNext
+                      ? 'cursor-pointer'
+                      : 'cursor-not-allowed opacity-[var(--opacity-disabled)]'
+                  } ${
+                    selectedPeriod === nextPeriod
+                      ? 'border-royal/50 bg-royal/5'
+                      : 'border-border bg-surface hover:border-royal/40'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="rollover-period"
+                    value={nextPeriod}
+                    checked={selectedPeriod === nextPeriod}
+                    disabled={!canOfferNext}
+                    onChange={() => {
+                      setSelectedPeriod(nextPeriod)
+                      setError('')
+                    }}
+                    className="mt-0.5 accent-[#2563EB]"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-label text-text">{nextPeriod}</span>
+                    <span className="block text-caption font-normal text-text-muted">
+                      Next month · close early
+                    </span>
+                  </span>
+                </label>
+              </div>
+              {!canOfferNext ? (
+                <p className="mt-sm text-caption font-normal text-text-muted">
+                  Catch {activePeriod} up to the current month first.
+                </p>
+              ) : null}
+            </fieldset>
+
+            {isEarlyRollover ? (
+              <div className="rounded-md border border-royal/30 bg-royal/5 p-md">
+                <p className="text-label text-royal">
+                  Early rollover into {billingPeriodLabel(nextPeriod)}
+                </p>
+                <p className="mt-xs text-caption font-normal text-text-muted">
+                  This closes the {billingPeriodLabel(currentPeriod)} cycle before the
+                  month ends: meter baselines advance and unpaid arrears carry once. The
+                  duplicate-period guard still blocks a second rollover for {nextPeriod}.
+                </p>
+                <label className="mt-sm flex items-start gap-xs text-caption text-text">
+                  <input
+                    type="checkbox"
+                    checked={earlyConfirmed}
+                    onChange={(event) => setEarlyConfirmed(event.target.checked)}
+                    className="mt-0.5 accent-[#1E3A8A]"
+                  />
+                  I understand this rolls {summary.propertyName} into {nextPeriod} early.
+                </label>
+              </div>
+            ) : null}
 
             <div>
               <p className="text-caption uppercase tracking-wide text-text-muted">
@@ -212,7 +313,11 @@ export function BillingCycleModal({ onClose }: BillingCycleModalProps) {
                 disabled={!canRollover}
                 className="w-full disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)] sm:w-auto"
               >
-                {status === 'rolling' ? 'Rolling over…' : 'Roll Over Month'}
+                {status === 'rolling'
+                  ? 'Rolling over…'
+                  : isEarlyRollover
+                    ? `Roll Over into ${nextPeriod} (Early)`
+                    : 'Roll Over Month'}
               </Button>
             </div>
           </div>

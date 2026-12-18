@@ -51,9 +51,11 @@ export function billingPeriodLabel(period: string): string {
   return date.toLocaleDateString('en-KE', { month: 'long', year: 'numeric' })
 }
 
-// Mirrors the rollover applied by the context: every occupied unit in a
-// building that is behind the target period carries its balance due forward
-// (Prior Arrears + Current Month Unpaid, net of opening credits).
+// A building that is behind the target period carries its balance due forward
+// (Prior Arrears + Current Month Unpaid, net of opening credits). Occupied
+// units are counted for every building so the preview always matches the
+// per-unit list in the Close Month modal; unitsToRoll stays 0 once a building
+// is already in the target period.
 export function buildMonthEndRolloverPreview(input: {
   workspaces: Workspace[]
   payments: Payment[]
@@ -64,16 +66,21 @@ export function buildMonthEndRolloverPreview(input: {
 
   for (const workspace of input.workspaces) {
     for (const property of workspace.properties) {
-      if ((property.currentBillingPeriod || '') >= input.targetPeriod) {
-        continue
-      }
-
+      const needsRollover =
+        (property.currentBillingPeriod || '') < input.targetPeriod
       let occupiedUnits = 0
+      let unitsToRoll = 0
       let arrears = 0
       let credits = 0
 
       for (const unit of property.units) {
         if (unit.status !== 'occupied') {
+          continue
+        }
+
+        occupiedUnits += 1
+
+        if (!needsRollover) {
           continue
         }
 
@@ -85,7 +92,7 @@ export function buildMonthEndRolloverPreview(input: {
         )
         const openingCredit = Math.max(0, -(unit.openingBalance ?? 0))
 
-        occupiedUnits += 1
+        unitsToRoll += 1
         arrears += billing.balanceDue
         credits += Math.max(
           0,
@@ -97,7 +104,9 @@ export function buildMonthEndRolloverPreview(input: {
         propertyId: property.id,
         propertyName: property.name,
         activePeriod: property.currentBillingPeriod || '',
+        needsRollover,
         occupiedUnits,
+        unitsToRoll,
         arrearsCarryingForward: round2(arrears),
         tenantCredits: round2(credits),
       })
@@ -107,7 +116,9 @@ export function buildMonthEndRolloverPreview(input: {
   return {
     targetPeriod: input.targetPeriod,
     buildings,
+    buildingsToRoll: buildings.filter((building) => building.needsRollover).length,
     occupiedUnits: buildings.reduce((sum, building) => sum + building.occupiedUnits, 0),
+    unitsToRoll: buildings.reduce((sum, building) => sum + building.unitsToRoll, 0),
     totalArrearsCarryingForward: round2(
       buildings.reduce((sum, building) => sum + building.arrearsCarryingForward, 0),
     ),
@@ -115,4 +126,15 @@ export function buildMonthEndRolloverPreview(input: {
       buildings.reduce((sum, building) => sum + building.tenantCredits, 0),
     ),
   }
+}
+
+export function nextBillingPeriod(period: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(period)
+
+  if (!match) {
+    return period
+  }
+
+  const date = new Date(Number(match[1]), Number(match[2]), 1)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 }

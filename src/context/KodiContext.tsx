@@ -211,7 +211,7 @@ export interface KodiContextValue {
   deletePayment: (paymentId: string) => void
   resetTenantAccount: (input: ResetTenantAccountInput) => Promise<void>
   previewBillingCycle: () => BillingCycleSummary
-  startNewBillingCycle: () => Promise<BillingCycleSummary>
+  startNewBillingCycle: (targetPeriod?: string) => Promise<BillingCycleSummary>
   billingRollovers: BillingRollover[]
   previewMonthEndRollover: () => MonthEndRolloverPreview
   runMonthEndRollover: () => Promise<MonthEndRolloverResult>
@@ -5676,9 +5676,14 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     }
   }, [activeProperty.id, activeProperty.name, activeUnitBillings])
 
-  const startNewBillingCycle = useCallback(async (): Promise<BillingCycleSummary> => {
+  const startNewBillingCycle = useCallback(
+    async (requestedPeriod?: string): Promise<BillingCycleSummary> => {
     const property = activeProperty
-    const targetPeriod = currentBillingPeriod()
+    const targetPeriod = requestedPeriod?.trim() || currentBillingPeriod()
+
+    if (!/^\d{4}-\d{2}$/.test(targetPeriod)) {
+      throw new Error('Choose a valid billing period (YYYY-MM).')
+    }
 
     if (!property.id) {
       throw new Error('Add a building before closing the month.')
@@ -5713,7 +5718,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       updateProperty(current, property.id, (currentProperty) => ({
         ...currentProperty,
         billingCycleStartedAt: startedAt,
-        currentBillingPeriod: currentBillingPeriod(),
+        currentBillingPeriod: targetPeriod,
         units: currentProperty.units.map((unit) => {
           if (unit.status !== 'occupied') {
             return unit
@@ -5756,7 +5761,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       .from('properties')
       .update({
         billing_cycle_started_at: startedAt,
-        current_billing_period: currentBillingPeriod(),
+        current_billing_period: targetPeriod,
       })
       .eq('id', property.id)
 
@@ -5866,7 +5871,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    if (preview.buildings.length === 0) {
+    if (preview.buildingsToRoll === 0) {
       return {
         alreadyRan: true,
         period: targetPeriod,

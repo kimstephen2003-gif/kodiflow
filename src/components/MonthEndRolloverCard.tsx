@@ -36,8 +36,13 @@ function timestampLabel(value: string | null): string {
 }
 
 export function MonthEndRolloverCard({ className = '' }: { className?: string }) {
-  const { activeProperty, billingRollovers, previewMonthEndRollover, runMonthEndRollover } =
-    useKodi()
+  const {
+    activeProperty,
+    activeUnitBillings,
+    billingRollovers,
+    previewMonthEndRollover,
+    runMonthEndRollover,
+  } = useKodi()
   const [phase, setPhase] = useState<RolloverPhase>('idle')
   const [result, setResult] = useState<MonthEndRolloverResult | null>(null)
   const [error, setError] = useState('')
@@ -50,15 +55,18 @@ export function MonthEndRolloverCard({ className = '' }: { className?: string })
   )[0]
   const lastRolloverAt =
     latestRollover?.ranAt ?? activeProperty.billingCycleStartedAt ?? null
-  const alreadyRolled = Boolean(marker) || preview.buildings.length === 0
+  const alreadyRolled = Boolean(marker) || preview.buildingsToRoll === 0
   const isDemo = !supabase
   const rolloverLocked = alreadyRolled || phase === 'rolling' || phase === 'done'
   const badge: { tone: BadgeTone; label: string } = marker
     ? { tone: 'success', label: `Rolled ${billingPeriodLabel(preview.targetPeriod)}` }
-    : preview.buildings.length === 0
+    : preview.buildingsToRoll === 0
       ? { tone: 'neutral', label: 'All periods current' }
       : { tone: 'warning', label: 'Rollover pending' }
-  const activePeriod = activeProperty.currentBillingPeriod || 'Not set'
+  const confirmedPeriod = activeProperty.currentBillingPeriod || 'Not set'
+  const activeOccupiedUnits = activeUnitBillings.filter(
+    (billing) => billing.unit.status === 'occupied',
+  ).length
 
   async function handleRollover() {
     if (rolloverLocked) {
@@ -112,7 +120,7 @@ export function MonthEndRolloverCard({ className = '' }: { className?: string })
         <dl className="grid gap-sm text-caption sm:grid-cols-3">
           <div className="rounded-md border border-border bg-background p-sm">
             <dt className="text-text-muted">Active period</dt>
-            <dd className="mt-xs text-amount text-text">{activePeriod}</dd>
+            <dd className="mt-xs text-amount text-text">{confirmedPeriod}</dd>
           </div>
           <div className="rounded-md border border-border bg-background p-sm">
             <dt className="text-text-muted">Rollover period</dt>
@@ -132,22 +140,28 @@ export function MonthEndRolloverCard({ className = '' }: { className?: string })
               Dry-run preview
             </p>
             <span className="text-caption font-normal text-text-muted">
-              {preview.buildings.length}{' '}
-              {preview.buildings.length === 1 ? 'building' : 'buildings'} behind the
+              {preview.buildingsToRoll}{' '}
+              {preview.buildingsToRoll === 1 ? 'building' : 'buildings'} behind the
               period
             </span>
           </div>
           <div className="mt-sm grid gap-sm sm:grid-cols-2">
             <div>
-              <p className="text-caption text-text-muted">Occupied units to roll</p>
+              <p className="text-caption text-text-muted">Occupied units</p>
               <p className="mt-xs font-mono text-kpi tabular-nums text-text">
-                {preview.occupiedUnits}
+                {activeOccupiedUnits}
+              </p>
+              <p className="mt-xs text-caption font-normal text-text-muted">
+                in {activeProperty.name} · {preview.unitsToRoll} to roll portfolio-wide
               </p>
             </div>
             <div>
               <p className="text-caption text-text-muted">Arrears carrying forward</p>
               <p className="mt-xs font-mono text-kpi tabular-nums text-text">
                 {formatKes(preview.totalArrearsCarryingForward)}
+              </p>
+              <p className="mt-xs text-caption font-normal text-text-muted">
+                Unpaid balances, not unit counts
               </p>
             </div>
           </div>
@@ -163,10 +177,17 @@ export function MonthEndRolloverCard({ className = '' }: { className?: string })
               {preview.buildings.map((building) => (
                 <li
                   key={building.propertyId}
-                  className="rounded-full border border-border bg-surface px-sm py-xs text-caption font-normal text-text-muted"
+                  className={`rounded-full border px-sm py-xs text-caption font-normal ${
+                    building.needsRollover
+                      ? 'border-royal/30 bg-surface text-text'
+                      : 'border-border bg-surface-subtle text-text-muted'
+                  }`}
                 >
-                  {building.propertyName} · {building.occupiedUnits} units ·{' '}
-                  {formatKes(building.arrearsCarryingForward)}
+                  {building.propertyName} · {building.occupiedUnits}{' '}
+                  {building.occupiedUnits === 1 ? 'unit' : 'units'}
+                  {building.needsRollover
+                    ? ` · ${formatKes(building.arrearsCarryingForward)}`
+                    : ` · already ${preview.targetPeriod}`}
                 </li>
               ))}
             </ul>

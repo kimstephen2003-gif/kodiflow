@@ -683,7 +683,9 @@ export interface MonthEndRolloverBuildingPreview {
   propertyId: string
   propertyName: string
   activePeriod: string
+  needsRollover: boolean
   occupiedUnits: number
+  unitsToRoll: number
   arrearsCarryingForward: number
   tenantCredits: number
 }
@@ -691,7 +693,9 @@ export interface MonthEndRolloverBuildingPreview {
 export interface MonthEndRolloverPreview {
   targetPeriod: string
   buildings: MonthEndRolloverBuildingPreview[]
+  buildingsToRoll: number
   occupiedUnits: number
+  unitsToRoll: number
   totalArrearsCarryingForward: number
   totalTenantCredits: number
 }
