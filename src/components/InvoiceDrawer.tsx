@@ -17,6 +17,7 @@ import { Button } from './Button'
 import { ConfirmDeleteButton } from './ConfirmDeleteButton'
 import { MagneticButton } from './MotionPrimitives'
 import { MeterPhotoLightbox } from './MeterPhotoLightbox'
+import { MoveOutSettlementModal } from './MoveOutSettlementModal'
 import { ReceiptPrintModal } from './ReceiptPrintModal'
 import { StatusBadge } from './StatusBadge'
 import { TenancyAgreementModal } from './TenancyAgreementModal'
@@ -103,6 +104,7 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
   const [unitFormOpen, setUnitFormOpen] = useState(false)
   const [receiptOpen, setReceiptOpen] = useState(false)
   const [tenancyOpen, setTenancyOpen] = useState(false)
+  const [moveOutOpen, setMoveOutOpen] = useState(false)
   const [meterPhoto, setMeterPhoto] = useState<{
     photo: MeterPhotoProof
     label: string
@@ -117,6 +119,7 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
         !unitFormOpen &&
         !receiptOpen &&
         !tenancyOpen &&
+        !moveOutOpen &&
         !meterPhoto
       ) {
         onClose()
@@ -125,7 +128,7 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
 
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [meterPhoto, onClose, receiptOpen, tenancyOpen, unitFormOpen])
+  }, [meterPhoto, moveOutOpen, onClose, receiptOpen, tenancyOpen, unitFormOpen])
 
   const billing = getUnitBilling(unitId)
 
@@ -713,14 +716,24 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
                 checklist and opening meter readings, then send it to the tenant for
                 signature.
               </p>
-              <button
-                type="button"
-                onClick={() => setTenancyOpen(true)}
-                className="focus-ring inline-flex min-h-11 w-full items-center justify-center gap-sm rounded-md border border-accent/50 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
-              >
-                <FilePenLine className="size-4" aria-hidden="true" />
-                Tenancy & Checklist
-              </button>
+              <div className="grid gap-sm sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setTenancyOpen(true)}
+                  className="focus-ring inline-flex min-h-11 w-full items-center justify-center gap-sm rounded-md border border-accent/50 bg-accent-soft px-md py-sm text-label text-accent-text hover:border-accent hover:bg-accent-soft/70"
+                >
+                  <FilePenLine className="size-4" aria-hidden="true" />
+                  Tenancy & Checklist
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMoveOutOpen(true)}
+                  className="focus-ring inline-flex min-h-11 w-full items-center justify-center gap-sm rounded-md border border-royal/40 bg-royal/5 px-md py-sm text-label text-royal hover:border-royal hover:bg-royal/10"
+                >
+                  <LogOut className="size-4" aria-hidden="true" />
+                  Move-Out & Deposit
+                </button>
+              </div>
             </div>
           </section>
 
@@ -816,6 +829,13 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
             key={`tenancy-${unit.id}`}
             unitId={unit.id}
             onClose={() => setTenancyOpen(false)}
+          />
+        ) : null}
+        {moveOutOpen ? (
+          <MoveOutSettlementModal
+            key={`move-out-${unit.id}`}
+            unitId={unit.id}
+            onClose={() => setMoveOutOpen(false)}
           />
         ) : null}
         {meterPhoto ? (

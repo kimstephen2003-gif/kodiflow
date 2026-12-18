@@ -21,6 +21,10 @@ import { formatDate, formatKes, formatNumber } from '../lib/format'
 import { isValidKenyanPhone, sanitizeText } from '../lib/security'
 import { supabase } from '../lib/supabase'
 import {
+  moveOutSettlementFromRow,
+  type MoveOutSettlementRow,
+} from '../lib/moveOutSettlement'
+import {
   tenancyAgreementFromRow,
   type TenancyAgreementRow,
 } from '../lib/tenancyAgreement'
@@ -49,6 +53,7 @@ import type {
   MaintenanceTicket,
   MeterPhotoProof,
   MonthlyTrend,
+  MoveOutSettlement,
   NavView,
   Payment,
   PaymentMethod,
@@ -59,6 +64,7 @@ import type {
   RecordPaymentInput,
   ResetTenantAccountInput,
   Role,
+  SaveMoveOutSettlementInput,
   SaveTenancyAgreementInput,
   SettlementType,
   SubmitMaintenanceTicketInput,
@@ -126,6 +132,12 @@ export interface KodiContextValue {
   getTenancyAgreement: (unitId: string) => TenancyAgreement | undefined
   loadTenancyAgreement: (unitId: string) => Promise<TenancyAgreement | null>
   saveTenancyAgreement: (input: SaveTenancyAgreementInput) => Promise<TenancyAgreement>
+  moveOutSettlements: MoveOutSettlement[]
+  getMoveOutSettlement: (unitId: string) => MoveOutSettlement | undefined
+  saveMoveOutSettlement: (input: SaveMoveOutSettlementInput) => Promise<MoveOutSettlement>
+  finalizeMoveOutSettlement: (
+    input: SaveMoveOutSettlementInput,
+  ) => Promise<MoveOutSettlement>
   submitMaintenanceTicket: (input: SubmitMaintenanceTicketInput) => MaintenanceTicket
   updateMaintenanceTicket: (ticketId: string, input: UpdateMaintenanceTicketInput) => void
   tenantPortal: TenantPortalRequest | null
@@ -1315,6 +1327,7 @@ interface CloudSnapshot {
   caretakerError?: string
   auditLog?: AuditLogEntry[]
   tenancyAgreements?: TenancyAgreement[]
+  moveOutSettlements?: MoveOutSettlement[]
 }
 
 async function fetchOwnerAccounts(
@@ -1442,6 +1455,8 @@ async function fetchCloudSnapshot(
   let auditLoaded = false
   let tenancyRows: TenancyAgreementRow[] = []
   let tenancyLoaded = false
+  let settlementRows: MoveOutSettlementRow[] = []
+  let settlementsLoaded = false
 
   if (propertyIds.length > 0) {
     const [
@@ -1451,6 +1466,7 @@ async function fetchCloudSnapshot(
       maintenanceResult,
       auditResult,
       tenancyResult,
+      settlementResult,
     ] = await Promise.all([
       client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
       client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
@@ -1471,6 +1487,11 @@ async function fetchCloudSnapshot(
         .select('*')
         .in('property_id', propertyIds)
         .order('updated_at', { ascending: false }),
+      client
+        .from('move_out_settlements')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false }),
     ])
 
     if (unitsResult.error) {
@@ -1517,6 +1538,11 @@ async function fetchCloudSnapshot(
       tenancyRows = (tenancyResult.data ?? []) as TenancyAgreementRow[]
       tenancyLoaded = true
     }
+
+    if (!settlementResult.error) {
+      settlementRows = (settlementResult.data ?? []) as MoveOutSettlementRow[]
+      settlementsLoaded = true
+    }
   }
 
   return {
@@ -1531,6 +1557,9 @@ async function fetchCloudSnapshot(
     auditLog: auditLoaded ? auditRows.map(rowToAuditLog) : undefined,
     tenancyAgreements: tenancyLoaded
       ? tenancyRows.map(tenancyAgreementFromRow)
+      : undefined,
+    moveOutSettlements: settlementsLoaded
+      ? settlementRows.map(moveOutSettlementFromRow)
       : undefined,
   }
 }
@@ -1618,6 +1647,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     () => readStoredMaintenanceTickets() ?? INITIAL_MAINTENANCE_TICKETS,
   )
   const [tenancyAgreements, setTenancyAgreements] = useState<TenancyAgreement[]>([])
+  const [moveOutSettlements, setMoveOutSettlements] = useState<MoveOutSettlement[]>([])
   const [caretakerStaff, setCaretakerStaff] = useState<CaretakerStaff[]>([])
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([])
   const [caretakerSessionState, setCaretakerSessionState] = useState<
@@ -1915,6 +1945,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       clearedPortfolioRef.current ? [] : INITIAL_MAINTENANCE_TICKETS,
     )
     setTenancyAgreements([])
+    setMoveOutSettlements([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -1977,6 +2008,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           setExpenses([])
           setMaintenanceTickets([])
           setTenancyAgreements([])
+          setMoveOutSettlements([])
           setCaretakerStaff([])
           setAuditLog([])
           setOpeningArrears({})
@@ -2001,6 +2033,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
         if (snapshot.tenancyAgreements) {
           setTenancyAgreements(snapshot.tenancyAgreements)
+        }
+
+        if (snapshot.moveOutSettlements) {
+          setMoveOutSettlements(snapshot.moveOutSettlements)
         }
 
         if (snapshot.caretakerStaff) {
@@ -3059,6 +3095,218 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       user,
       workspaces,
     ],
+  )
+
+  const getMoveOutSettlement = useCallback(
+    (unitId: string) =>
+      [...moveOutSettlements]
+        .filter((settlement) => settlement.unitId === unitId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0],
+    [moveOutSettlements],
+  )
+
+  const saveMoveOutSettlement = useCallback(
+    async (input: SaveMoveOutSettlementInput): Promise<MoveOutSettlement> => {
+      const unit = findUnit(workspaces, input.unitId)
+
+      if (!unit) {
+        throw new Error('Unit not found.')
+      }
+
+      const property = findProperty(workspaces, input.unitId)
+      const existing = moveOutSettlements.find((settlement) =>
+        input.id ? settlement.id === input.id : settlement.unitId === input.unitId,
+      )
+      const now = new Date().toISOString()
+      const nonNegative = (value: number): number =>
+        Number.isFinite(value) ? Math.max(0, roundMoney(value)) : 0
+      const securityDeposit = nonNegative(input.securityDeposit)
+      const arrearsDeduction = nonNegative(input.arrearsDeduction)
+      const utilityDeduction = nonNegative(input.utilityDeduction)
+      const damageDeduction = nonNegative(input.damageDeduction)
+      const cleaningDeduction = nonNegative(input.cleaningDeduction)
+      const totalDeductions = roundMoney(
+        arrearsDeduction + utilityDeduction + damageDeduction + cleaningDeduction,
+      )
+      const netRefund = roundMoney(securityDeposit - totalDeductions)
+      const tenantName = input.tenantName.trim() || unit.tenantName || ''
+
+      if (!tenantName) {
+        throw new Error('The tenant name is required for a move-out settlement.')
+      }
+
+      const next: MoveOutSettlement = {
+        id: existing?.id ?? createUuid(),
+        unitId: unit.id,
+        userId: user?.id ?? existing?.userId ?? null,
+        agreementId: input.agreementId ?? existing?.agreementId ?? null,
+        propertyName: property?.name ?? activeProperty.name,
+        unitLabel: unit.unitNumber,
+        tenantName,
+        tenantPhone: input.tenantPhone.trim(),
+        moveOutDate: input.moveOutDate || now.slice(0, 10),
+        securityDeposit,
+        openingWaterReading: nonNegative(input.openingWaterReading),
+        closingWaterReading: nonNegative(input.closingWaterReading),
+        openingKplcReading: nonNegative(input.openingKplcReading),
+        closingKplcReading: nonNegative(input.closingKplcReading),
+        arrearsDeduction,
+        utilityDeduction,
+        damageDeduction,
+        cleaningDeduction,
+        deductionNotes: input.deductionNotes.trim(),
+        totalDeductions,
+        netRefund,
+        checklist: input.checklist,
+        status: input.status === 'finalized' ? 'finalized' : 'draft',
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      let saved = next
+
+      if (supabase && user) {
+        const { data, error } = await supabase
+          .from('move_out_settlements')
+          .upsert(
+            {
+              id: next.id,
+              unit_id: next.unitId,
+              user_id: user.id,
+              agreement_id:
+                next.agreementId && isUuid(next.agreementId) ? next.agreementId : null,
+              property_name: next.propertyName,
+              unit_label: next.unitLabel,
+              tenant_name: next.tenantName,
+              tenant_phone: next.tenantPhone || null,
+              move_out_date: next.moveOutDate,
+              security_deposit: next.securityDeposit,
+              opening_water_reading: next.openingWaterReading,
+              closing_water_reading: next.closingWaterReading,
+              opening_kplc_reading: next.openingKplcReading,
+              closing_kplc_reading: next.closingKplcReading,
+              arrears_deduction: next.arrearsDeduction,
+              utility_deduction: next.utilityDeduction,
+              damage_deduction: next.damageDeduction,
+              cleaning_deduction: next.cleaningDeduction,
+              deduction_notes: next.deductionNotes,
+              total_deductions: next.totalDeductions,
+              net_refund: next.netRefund,
+              checklist: next.checklist,
+              status: next.status,
+              updated_at: next.updatedAt,
+            },
+            { onConflict: 'id' },
+          )
+          .select('*')
+          .maybeSingle()
+
+        if (error) {
+          throw new Error(`Move-out settlement could not be saved: ${error.message}`)
+        }
+
+        if (data) {
+          saved = moveOutSettlementFromRow(data as MoveOutSettlementRow)
+        }
+      }
+
+      setMoveOutSettlements((current) => [
+        ...current.filter((settlement) => settlement.id !== saved.id),
+        saved,
+      ])
+
+      logAudit({
+        buildingId: property?.id ?? activeProperty.id,
+        unitId: saved.unitId,
+        unitCode: saved.unitLabel,
+        actionType: 'unit_update',
+        summary:
+          saved.status === 'finalized'
+            ? `Move-out settlement for Unit ${saved.unitLabel} finalized: ${formatKes(saved.totalDeductions)} deductions, ${formatKes(Math.abs(saved.netRefund))} ${saved.netRefund >= 0 ? 'refund due' : 'payable by tenant'}.`
+            : `Move-out settlement draft for Unit ${saved.unitLabel} saved.`,
+      })
+
+      return saved
+    },
+    [
+      activeProperty.id,
+      activeProperty.name,
+      logAudit,
+      moveOutSettlements,
+      user,
+      workspaces,
+    ],
+  )
+
+  const finalizeMoveOutSettlement = useCallback(
+    async (input: SaveMoveOutSettlementInput): Promise<MoveOutSettlement> => {
+      const unit = findUnit(workspaces, input.unitId)
+
+      if (!unit) {
+        throw new Error('Unit not found.')
+      }
+
+      const saved = await saveMoveOutSettlement({ ...input, status: 'finalized' })
+      const previousWorkspaces = workspaces
+
+      // Mark the unit vacant but keep its payments and the signed lease: the
+      // settlement supersedes the deposit and arrears held on the unit.
+      setWorkspaces((current) =>
+        updateUnit(current, input.unitId, (currentUnit) => ({
+          ...currentUnit,
+          status: 'vacant',
+          tenantName: null,
+          tenantPhone: null,
+          moveInDate: null,
+          waterMeterPrevious: saved.closingWaterReading,
+          waterMeterCurrent: saved.closingWaterReading,
+          electricityMeterPrevious: saved.closingKplcReading,
+          electricityMeterCurrent: saved.closingKplcReading,
+          meterPhotoVerified: false,
+          meterReadingAt: null,
+          arrears: 0,
+          securityDepositHeld: 0,
+          openingBalance: 0,
+        })),
+      )
+
+      if (supabase && user) {
+        const { error } = await supabase
+          .from('units')
+          .update({
+            status: 'vacant',
+            tenant_name: null,
+            tenant_phone: null,
+            move_in_date: null,
+            water_meter_previous: saved.closingWaterReading,
+            water_meter_current: saved.closingWaterReading,
+            electricity_meter_previous: saved.closingKplcReading,
+            electricity_meter_current: saved.closingKplcReading,
+            meter_photo_verified: false,
+            meter_reading_at: null,
+            arrears: 0,
+            security_deposit_held: 0,
+            opening_balance: 0,
+          })
+          .eq('id', input.unitId)
+
+        if (error) {
+          setWorkspaces(previousWorkspaces)
+          setSyncError(`Unit could not be marked vacant: ${error.message}`)
+          throw new Error(error.message)
+        }
+      }
+
+      logAudit({
+        buildingId: findPropertyId(workspaces, input.unitId) ?? activeProperty.id,
+        unitId: input.unitId,
+        unitCode: unit.unitNumber,
+        actionType: 'move_out',
+        summary: `Unit ${unit.unitNumber} marked vacant after the move-out settlement (${unit.tenantName ?? 'tenant'}).`,
+      })
+
+      return saved
+    },
+    [activeProperty.id, logAudit, saveMoveOutSettlement, user, workspaces],
   )
 
   const openReceipt = useCallback((paymentId: string) => {
@@ -5191,6 +5439,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setExpenses([])
     setMaintenanceTickets([])
     setTenancyAgreements([])
+    setMoveOutSettlements([])
     setOpeningArrears({})
     setActiveWorkspaceId('')
     setActivePropertyId('')
@@ -5237,6 +5486,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setExpenses([])
       setMaintenanceTickets([])
       setTenancyAgreements([])
+      setMoveOutSettlements([])
       setCaretakerStaff([])
       setAuditLog([])
       setCaretakerSessionState(null)
@@ -5269,12 +5519,14 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         expensesResult,
         maintenanceResult,
         auditResult,
+        settlementResult,
       ] = await Promise.all([
         client.from('units').delete().in('property_id', propertyIds),
         client.from('payments').delete().in('property_id', propertyIds),
         client.from('expenses').delete().in('property_id', propertyIds),
         client.from('maintenance_tickets').delete().in('property_id', propertyIds),
         client.from('activity_audit_logs').delete().in('property_id', propertyIds),
+        client.from('move_out_settlements').delete().eq('user_id', userId),
       ])
       const caretakerResult = await deleteCaretakerStaffForBuildings(
         client,
@@ -5288,6 +5540,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         expensesResult.error ??
         missingTableError(maintenanceResult.error) ??
         missingTableError(caretakerResult.error) ??
+        missingTableError(settlementResult.error) ??
         missingTableError(auditResult.error)
 
       if (cleanupError) {
@@ -5323,6 +5576,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setExpenses([])
     setMaintenanceTickets([])
     setTenancyAgreements([])
+    setMoveOutSettlements([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -5375,6 +5629,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     getTenancyAgreement,
     loadTenancyAgreement,
     saveTenancyAgreement,
+    moveOutSettlements,
+    getMoveOutSettlement,
+    saveMoveOutSettlement,
+    finalizeMoveOutSettlement,
     submitMaintenanceTicket,
     updateMaintenanceTicket,
     tenantPortal,

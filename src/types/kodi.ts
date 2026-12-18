@@ -534,6 +534,66 @@ export interface SaveTenancyAgreementInput {
   openingElectricityReading: number
 }
 
+export type MoveOutSettlementStatus = 'draft' | 'finalized'
+
+export interface MoveOutChecklistItem {
+  key: string
+  label: string
+  moveInStatus: MoveInConditionStatus
+  moveInNotes: string
+  moveOutStatus: MoveInConditionStatus
+  moveOutNotes: string
+}
+
+export interface MoveOutSettlement {
+  id: string
+  unitId: string
+  userId: string | null
+  agreementId: string | null
+  propertyName: string
+  unitLabel: string
+  tenantName: string
+  tenantPhone: string
+  moveOutDate: string
+  securityDeposit: number
+  openingWaterReading: number
+  closingWaterReading: number
+  openingKplcReading: number
+  closingKplcReading: number
+  arrearsDeduction: number
+  utilityDeduction: number
+  damageDeduction: number
+  cleaningDeduction: number
+  deductionNotes: string
+  totalDeductions: number
+  netRefund: number
+  checklist: MoveOutChecklistItem[]
+  status: MoveOutSettlementStatus
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SaveMoveOutSettlementInput {
+  id?: string
+  unitId: string
+  agreementId: string | null
+  tenantName: string
+  tenantPhone: string
+  moveOutDate: string
+  securityDeposit: number
+  openingWaterReading: number
+  closingWaterReading: number
+  openingKplcReading: number
+  closingKplcReading: number
+  arrearsDeduction: number
+  utilityDeduction: number
+  damageDeduction: number
+  cleaningDeduction: number
+  deductionNotes: string
+  checklist: MoveOutChecklistItem[]
+  status?: MoveOutSettlementStatus
+}
+
 export const MOVE_IN_CHECKLIST_LABELS: { key: string; label: string }[] = [
   { key: 'walls_paint', label: 'Walls & Paint' },
   { key: 'doors_locks_keys', label: 'Doors, Locks & Keys' },
