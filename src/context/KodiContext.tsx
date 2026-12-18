@@ -17,6 +17,11 @@ import {
   INITIAL_WORKSPACES,
 } from '../data/mockData'
 import { buildPropertyBilling, buildUnitBilling, isPaymentInCycle } from '../lib/billing'
+import {
+  billingRolloverFromRow,
+  buildMonthEndRolloverPreview,
+  type BillingRolloverRow,
+} from '../lib/billingRollover'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
 import { isValidKenyanPhone, sanitizeText } from '../lib/security'
 import { supabase } from '../lib/supabase'
@@ -47,6 +52,7 @@ import type {
   AuditLogEntry,
   BillingCycleSummary,
   BillingMode,
+  BillingRollover,
   BulkUnitInput,
   BulkUnitResult,
   CaretakerSession,
@@ -63,6 +69,8 @@ import type {
   MasterUtilityBill,
   MeterPhotoProof,
   MonthlyTrend,
+  MonthEndRolloverPreview,
+  MonthEndRolloverResult,
   MoveOutSettlement,
   NavView,
   Payment,
@@ -204,6 +212,9 @@ export interface KodiContextValue {
   resetTenantAccount: (input: ResetTenantAccountInput) => Promise<void>
   previewBillingCycle: () => BillingCycleSummary
   startNewBillingCycle: () => Promise<BillingCycleSummary>
+  billingRollovers: BillingRollover[]
+  previewMonthEndRollover: () => MonthEndRolloverPreview
+  runMonthEndRollover: () => Promise<MonthEndRolloverResult>
   submitMeterReading: (input: SubmitMeterReadingInput) => void
   saveRapidMeterReadings: (entries: RapidMeterReadingInput[]) => number
   meterPhotos: MeterPhotoMap
@@ -843,6 +854,42 @@ function rolloverProperty(
   }
 }
 
+function rolloverWorkspacesForPeriod(
+  workspaces: Workspace[],
+  payments: Payment[],
+  openingArrears: Record<string, number>,
+  period: string,
+  rolledAt: string,
+): { workspaces: Workspace[]; rolledUnitIds: string[] } {
+  const rolledUnitIds: string[] = []
+
+  return {
+    workspaces: workspaces.map((workspace) => ({
+      ...workspace,
+      properties: workspace.properties.map((property) => {
+        if ((property.currentBillingPeriod || '') >= period) {
+          return property
+        }
+
+        const hasOccupied = property.units.some((unit) => unit.status === 'occupied')
+
+        if (!hasOccupied) {
+          return { ...property, currentBillingPeriod: period }
+        }
+
+        for (const unit of property.units) {
+          if (unit.status === 'occupied') {
+            rolledUnitIds.push(unit.id)
+          }
+        }
+
+        return rolloverProperty(property, payments, openingArrears, period, rolledAt)
+      }),
+    })),
+    rolledUnitIds,
+  }
+}
+
 function buildStarterWorkspace(input: CreateWorkspaceInput): Workspace {
   const name = input.name.trim()
   const ownerName = input.ownerName.trim()
@@ -1384,6 +1431,7 @@ interface CloudSnapshot {
   moveOutSettlements?: MoveOutSettlement[]
   masterUtilityBills?: MasterUtilityBill[]
   rentalApplications?: RentalApplication[]
+  billingRollovers?: BillingRollover[]
 }
 
 async function fetchOwnerAccounts(
@@ -1517,6 +1565,8 @@ async function fetchCloudSnapshot(
   let masterBillsLoaded = false
   let applicationRows: RentalApplicationRow[] = []
   let applicationsLoaded = false
+  let rolloverRows: BillingRolloverRow[] = []
+  let rolloversLoaded = false
 
   if (propertyIds.length > 0) {
     const [
@@ -1529,6 +1579,7 @@ async function fetchCloudSnapshot(
       settlementResult,
       masterBillResult,
       applicationResult,
+      rolloverResult,
     ] = await Promise.all([
       client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
       client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
@@ -1564,6 +1615,11 @@ async function fetchCloudSnapshot(
         .select('*')
         .eq('user_id', userId)
         .order('created_at', { ascending: false }),
+      client
+        .from('billing_rollovers')
+        .select('*')
+        .eq('user_id', userId)
+        .order('ran_at', { ascending: false }),
     ])
 
     if (unitsResult.error) {
@@ -1625,6 +1681,11 @@ async function fetchCloudSnapshot(
       applicationRows = (applicationResult.data ?? []) as RentalApplicationRow[]
       applicationsLoaded = true
     }
+
+    if (!rolloverResult.error) {
+      rolloverRows = (rolloverResult.data ?? []) as BillingRolloverRow[]
+      rolloversLoaded = true
+    }
   }
 
   return {
@@ -1648,6 +1709,9 @@ async function fetchCloudSnapshot(
       : undefined,
     rentalApplications: applicationsLoaded
       ? applicationRows.map(rentalApplicationFromRow)
+      : undefined,
+    billingRollovers: rolloversLoaded
+      ? rolloverRows.map(billingRolloverFromRow)
       : undefined,
   }
 }
@@ -1738,6 +1802,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [moveOutSettlements, setMoveOutSettlements] = useState<MoveOutSettlement[]>([])
   const [masterUtilityBills, setMasterUtilityBills] = useState<MasterUtilityBill[]>([])
   const [rentalApplications, setRentalApplications] = useState<RentalApplication[]>([])
+  const [billingRollovers, setBillingRollovers] = useState<BillingRollover[]>([])
   const [caretakerStaff, setCaretakerStaff] = useState<CaretakerStaff[]>([])
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([])
   const [caretakerSessionState, setCaretakerSessionState] = useState<
@@ -2041,6 +2106,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setMoveOutSettlements([])
     setMasterUtilityBills([])
     setRentalApplications([])
+    setBillingRollovers([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -2106,6 +2172,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           setMoveOutSettlements([])
           setMasterUtilityBills([])
           setRentalApplications([])
+          setBillingRollovers([])
           setCaretakerStaff([])
           setAuditLog([])
           setOpeningArrears({})
@@ -2142,6 +2209,10 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
         if (snapshot.rentalApplications) {
           setRentalApplications(snapshot.rentalApplications)
+        }
+
+        if (snapshot.billingRollovers) {
+          setBillingRollovers(snapshot.billingRollovers)
         }
 
         if (snapshot.caretakerStaff) {
@@ -5607,9 +5678,22 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
   const startNewBillingCycle = useCallback(async (): Promise<BillingCycleSummary> => {
     const property = activeProperty
+    const targetPeriod = currentBillingPeriod()
 
     if (!property.id) {
       throw new Error('Add a building before closing the month.')
+    }
+
+    if (property.currentBillingPeriod && property.currentBillingPeriod >= targetPeriod) {
+      throw new Error(
+        `${property.name} is already in the ${targetPeriod} billing period. Nothing was rolled.`,
+      )
+    }
+
+    if (billingRollovers.some((rollover) => rollover.billingPeriod === targetPeriod)) {
+      throw new Error(
+        `The ${targetPeriod} billing rollover has already run. Nothing was rolled.`,
+      )
     }
 
     const summary = previewBillingCycle()
@@ -5740,7 +5824,151 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     }
 
     return summary
-  }, [activeProperty, openingArrears, payments, previewBillingCycle, user, workspaces])
+  }, [
+    activeProperty,
+    billingRollovers,
+    openingArrears,
+    payments,
+    previewBillingCycle,
+    user,
+    workspaces,
+  ])
+
+  const previewMonthEndRollover = useCallback((): MonthEndRolloverPreview => {
+    return buildMonthEndRolloverPreview({
+      workspaces,
+      payments,
+      openingArrears,
+      targetPeriod: currentBillingPeriod(),
+    })
+  }, [openingArrears, payments, workspaces])
+
+  const runMonthEndRollover = useCallback(async (): Promise<MonthEndRolloverResult> => {
+    const targetPeriod = currentBillingPeriod()
+    const existing = billingRollovers.find(
+      (rollover) => rollover.billingPeriod === targetPeriod,
+    )
+    const preview = buildMonthEndRolloverPreview({
+      workspaces,
+      payments,
+      openingArrears,
+      targetPeriod,
+    })
+    const rolledAt = new Date().toISOString()
+
+    if (existing) {
+      return {
+        alreadyRan: true,
+        period: targetPeriod,
+        unitsRolled: existing.unitsRolled,
+        totalArrearsCarried: existing.totalArrearsCarried,
+        ranAt: existing.ranAt,
+      }
+    }
+
+    if (preview.buildings.length === 0) {
+      return {
+        alreadyRan: true,
+        period: targetPeriod,
+        unitsRolled: 0,
+        totalArrearsCarried: 0,
+        ranAt: rolledAt,
+      }
+    }
+
+    let result: MonthEndRolloverResult
+
+    if (supabase && user) {
+      const { data, error } = await supabase.rpc('run_monthly_billing_rollover', {
+        p_target_period: targetPeriod,
+      })
+
+      if (error) {
+        throw new Error(error.message)
+      }
+
+      const record = (data ?? {}) as {
+        already_ran?: boolean
+        billing_period?: string
+        units_rolled?: number
+        total_arrears_carried?: number
+        ran_at?: string
+      }
+
+      result = {
+        alreadyRan: record.already_ran === true,
+        period: record.billing_period ?? targetPeriod,
+        unitsRolled: Number(record.units_rolled ?? 0),
+        totalArrearsCarried: Number(record.total_arrears_carried ?? 0),
+        ranAt: typeof record.ran_at === 'string' ? record.ran_at : rolledAt,
+      }
+    } else {
+      // Demo Mode: the rollover stays in local state, never Supabase.
+      result = {
+        alreadyRan: false,
+        period: targetPeriod,
+        unitsRolled: preview.occupiedUnits,
+        totalArrearsCarried: preview.totalArrearsCarryingForward,
+        ranAt: rolledAt,
+      }
+    }
+
+    setBillingRollovers((current) => [
+      ...current.filter((rollover) => rollover.billingPeriod !== targetPeriod),
+      {
+        id: createUuid(),
+        userId: user?.id ?? null,
+        billingPeriod: targetPeriod,
+        unitsRolled: result.unitsRolled,
+        totalArrearsCarried: result.totalArrearsCarried,
+        ranAt: result.ranAt,
+      },
+    ])
+
+    if (!result.alreadyRan) {
+      const rolled = rolloverWorkspacesForPeriod(
+        workspaces,
+        payments,
+        openingArrears,
+        targetPeriod,
+        rolledAt,
+      )
+
+      setWorkspaces(rolled.workspaces)
+
+      if (rolled.rolledUnitIds.length > 0) {
+        setOpeningArrears((current) => {
+          const next = { ...current }
+          let changed = false
+
+          for (const unitId of rolled.rolledUnitIds) {
+            if (unitId in next) {
+              delete next[unitId]
+              changed = true
+            }
+          }
+
+          return changed ? next : current
+        })
+      }
+
+      logAudit({
+        buildingId: activeProperty.id,
+        actionType: 'unit_update',
+        summary: `Month-end rollover for ${targetPeriod}: ${result.unitsRolled} units rolled, ${formatKes(result.totalArrearsCarried)} carried forward.`,
+      })
+    }
+
+    return result
+  }, [
+    activeProperty.id,
+    billingRollovers,
+    logAudit,
+    openingArrears,
+    payments,
+    user,
+    workspaces,
+  ])
 
   const clearSamplePortfolio = useCallback(async () => {
     const previousWorkspaces = workspaces
@@ -5761,6 +5989,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setMoveOutSettlements([])
     setMasterUtilityBills([])
     setRentalApplications([])
+    setBillingRollovers([])
     setOpeningArrears({})
     setActiveWorkspaceId('')
     setActivePropertyId('')
@@ -5810,6 +6039,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setMoveOutSettlements([])
       setMasterUtilityBills([])
       setRentalApplications([])
+      setBillingRollovers([])
       setCaretakerStaff([])
       setAuditLog([])
       setCaretakerSessionState(null)
@@ -5845,6 +6075,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         settlementResult,
         masterBillResult,
         applicationResult,
+        rolloverResult,
       ] = await Promise.all([
         client.from('units').delete().in('property_id', propertyIds),
         client.from('payments').delete().in('property_id', propertyIds),
@@ -5854,6 +6085,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         client.from('move_out_settlements').delete().eq('user_id', userId),
         client.from('master_utility_bills').delete().eq('user_id', userId),
         client.from('rental_applications').delete().eq('user_id', userId),
+        client.from('billing_rollovers').delete().eq('user_id', userId),
       ])
       const caretakerResult = await deleteCaretakerStaffForBuildings(
         client,
@@ -5870,6 +6102,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         missingTableError(settlementResult.error) ??
         missingTableError(masterBillResult.error) ??
         missingTableError(applicationResult.error) ??
+        missingTableError(rolloverResult.error) ??
         missingTableError(auditResult.error)
 
       if (cleanupError) {
@@ -5908,6 +6141,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setMoveOutSettlements([])
     setMasterUtilityBills([])
     setRentalApplications([])
+    setBillingRollovers([])
     setCaretakerStaff([])
     setAuditLog([])
     setCaretakerSessionState(null)
@@ -5996,6 +6230,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     resetTenantAccount,
     previewBillingCycle,
     startNewBillingCycle,
+    billingRollovers,
+    previewMonthEndRollover,
+    runMonthEndRollover,
     submitMeterReading,
     saveRapidMeterReadings,
     meterPhotos,

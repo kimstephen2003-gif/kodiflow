@@ -670,6 +670,40 @@ export interface SubmitRentalApplicationInput {
   notes?: string
 }
 
+export interface BillingRollover {
+  id: string
+  userId: string | null
+  billingPeriod: string
+  unitsRolled: number
+  totalArrearsCarried: number
+  ranAt: string
+}
+
+export interface MonthEndRolloverBuildingPreview {
+  propertyId: string
+  propertyName: string
+  activePeriod: string
+  occupiedUnits: number
+  arrearsCarryingForward: number
+  tenantCredits: number
+}
+
+export interface MonthEndRolloverPreview {
+  targetPeriod: string
+  buildings: MonthEndRolloverBuildingPreview[]
+  occupiedUnits: number
+  totalArrearsCarryingForward: number
+  totalTenantCredits: number
+}
+
+export interface MonthEndRolloverResult {
+  alreadyRan: boolean
+  period: string
+  unitsRolled: number
+  totalArrearsCarried: number
+  ranAt: string
+}
+
 export const MOVE_IN_CHECKLIST_LABELS: { key: string; label: string }[] = [
   { key: 'walls_paint', label: 'Walls & Paint' },
   { key: 'doors_locks_keys', label: 'Doors, Locks & Keys' },

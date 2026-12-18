@@ -69,6 +69,7 @@ import { ExpenseFormModal } from '../components/ExpenseFormModal'
 import { InvoiceDrawer } from '../components/InvoiceDrawer'
 import { KraTaxReportModal, kraDeadlineSnapshot } from '../components/KraTaxReportModal'
 import { ModalShell } from '../components/ModalShell'
+import { MonthEndRolloverCard } from '../components/MonthEndRolloverCard'
 import { PortfolioLedgerModal } from '../components/PortfolioLedgerModal'
 import { PropertySetupWizard } from '../components/PropertySetupWizard'
 import { RapidMeterSheetModal } from '../components/RapidMeterSheetModal'
@@ -5579,6 +5580,7 @@ export function LandlordDashboard() {
               onAction={() => setBillingCycleOpen(true)}
             />
           </div>
+          <MonthEndRolloverCard />
           <UtilityReconciliationCard
             key={`utility-reconciliation-${activeProperty.id}-${activeProperty.currentBillingPeriod}`}
           />
