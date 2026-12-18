@@ -505,6 +505,99 @@ function readInitialReceiptId(): string | null {
   return new URLSearchParams(window.location.search).get('receipt')
 }
 
+const SCREEN_RESTORE_STORAGE_PREFIX = 'kodiflow.screen.v1'
+const DASHBOARD_SECTIONS: DashboardSection[] = [
+  'overview',
+  'billing',
+  'arrears',
+  'utilities',
+  'kra',
+  'settings',
+]
+// Only modals that are safe to reopen automatically after Android discards the
+// tab. Auth, payment and destructive dialogs are deliberately excluded.
+const SAFE_RESTORE_MODALS = new Set(['unit'])
+
+interface RestorableScreen {
+  page: NavView
+  activeTab: DashboardSection
+  unitsFocus: boolean
+  unitId: string | null
+  modal: string | null
+}
+
+function screenRestoreStorageKey(scope: string): string {
+  return `${SCREEN_RESTORE_STORAGE_PREFIX}:${scope}`
+}
+
+function isTenantOrListingRoute(): boolean {
+  if (typeof window === 'undefined') {
+    return false
+  }
+
+  const params = new URLSearchParams(window.location.search)
+  return params.get('tenant') === '1' || params.get('listings') === '1'
+}
+
+function readRestorableScreen(scope: string): RestorableScreen | null {
+  if (typeof window === 'undefined' || isTenantOrListingRoute()) {
+    return null
+  }
+
+  try {
+    const raw = window.sessionStorage.getItem(screenRestoreStorageKey(scope))
+
+    if (!raw) {
+      return null
+    }
+
+    const parsed = JSON.parse(raw) as Partial<RestorableScreen> | null
+
+    if (!parsed || typeof parsed !== 'object') {
+      return null
+    }
+
+    return {
+      page: parsed.page === 'workspace' ? 'workspace' : 'showcase',
+      activeTab: DASHBOARD_SECTIONS.includes(parsed.activeTab as DashboardSection)
+        ? (parsed.activeTab as DashboardSection)
+        : 'overview',
+      unitsFocus: parsed.unitsFocus === true,
+      unitId: typeof parsed.unitId === 'string' && parsed.unitId ? parsed.unitId : null,
+      modal:
+        typeof parsed.modal === 'string' && SAFE_RESTORE_MODALS.has(parsed.modal)
+          ? parsed.modal
+          : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+function persistRestorableScreen(scope: string, screen: RestorableScreen): void {
+  if (typeof window === 'undefined' || isTenantOrListingRoute()) {
+    return
+  }
+
+  try {
+    window.sessionStorage.setItem(screenRestoreStorageKey(scope), JSON.stringify(screen))
+  } catch {
+    // Screen restore is a safety net; the app keeps working without storage.
+  }
+}
+
+function clearRestorableScreen(scope: string): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    window.sessionStorage.removeItem(screenRestoreStorageKey(scope))
+  } catch {
+    // Nothing to clear when storage is unavailable.
+  }
+}
+
 function updateUrlParams(mutate: (params: URLSearchParams) => void): void {
   if (typeof window === 'undefined') {
     return
@@ -2002,11 +2095,16 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   )
   const [session, setSession] = useState<Session | null>(null)
   const [user, setUser] = useState<User | null>(null)
+  const [authResolved, setAuthResolved] = useState(!supabase)
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
   const [authMode, setAuthMode] = useState<AuthMode>('signin')
   const [isSyncing, setIsSyncing] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
   const signedInUserIdRef = useRef<string | null>(null)
+  const hydratedUserIdRef = useRef<string | null>(null)
+  const hydratedUserRef = useRef<User | null>(null)
+  const hydratedSnapshotUserIdRef = useRef<string | null>(null)
+  const restoredScreenScopeRef = useRef<string | null>(null)
   const syncRef = useRef<{ userId: string; promise: Promise<CloudSnapshot> } | null>(null)
   const liveUnitIdsRef = useRef<Set<string>>(new Set())
   const clearedPortfolioRef = useRef(false)
@@ -2244,23 +2342,88 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     const client = supabase
     let active = true
 
-    const applySession = (nextSession: Session | null) => {
+    const userChanged = (nextUser: User): boolean => {
+      const currentUser = hydratedUserRef.current
+
+      if (!currentUser || currentUser.id !== nextUser.id) {
+        return true
+      }
+
+      return (
+        currentUser.email !== nextUser.email ||
+        currentUser.phone !== nextUser.phone ||
+        JSON.stringify(currentUser.user_metadata ?? {}) !==
+          JSON.stringify(nextUser.user_metadata ?? {})
+      )
+    }
+
+    const applySession = (nextSession: Session | null, event: string = 'INITIAL_READ') => {
       if (!active) {
         return
       }
 
+      const nextUser = nextSession?.user ?? null
+      const nextUserId = nextUser?.id ?? null
+
+      if (!nextUser) {
+        // A stale empty read must not sign out a user whose session is already
+        // hydrated; only an explicit sign-out clears the workspace.
+        if (event !== 'SIGNED_OUT' && hydratedUserIdRef.current) {
+          return
+        }
+
+        hydratedUserIdRef.current = null
+        hydratedUserRef.current = null
+        hydratedSnapshotUserIdRef.current = null
+        restoredScreenScopeRef.current = null
+        setSession(null)
+        setUser(null)
+        return
+      }
+
+      if (nextUserId === hydratedUserIdRef.current) {
+        // Token rotation when Android resumes the tab: update the session
+        // quietly and keep the hydrated user object so effects keyed on `user`
+        // do not re-run and reset the active screen.
+        setSession((current) =>
+          current && current.access_token === nextSession?.access_token
+            ? current
+            : nextSession,
+        )
+
+        if (userChanged(nextUser)) {
+          hydratedUserRef.current = nextUser
+          setUser(nextUser)
+        }
+
+        return
+      }
+
+      // A genuinely different user (or the first hydration): let the workspace
+      // effects load that user's data from scratch.
+      hydratedUserIdRef.current = nextUserId
+      hydratedUserRef.current = nextUser
+      hydratedSnapshotUserIdRef.current = null
+      restoredScreenScopeRef.current = null
       setSession(nextSession)
-      setUser(nextSession?.user ?? null)
+      setUser(nextUser)
     }
 
     // Resolve the persisted session before any cloud reads run so a refresh
     // (F5) never queries Supabase as an anonymous user.
-    void client.auth.getSession().then(({ data }) => {
-      applySession(data.session ?? null)
-    })
+    void client.auth
+      .getSession()
+      .then(({ data }) => {
+        applySession(data.session ?? null)
+      })
+      .finally(() => {
+        if (active) {
+          setAuthResolved(true)
+        }
+      })
 
-    const { data } = client.auth.onAuthStateChange((_event, nextSession) => {
-      applySession(nextSession)
+    const { data } = client.auth.onAuthStateChange((event, nextSession) => {
+      applySession(nextSession, event)
     })
 
     return () => {
@@ -2305,22 +2468,27 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         clearedPortfolioRef.current = true
       }
 
+      // A signed-out device must not restore the previous owner's screen.
+      clearRestorableScreen(previousUserId)
+
       // Reload the shared tenant portfolio after a sign-out instead of
       // keeping the owner snapshot or stale demo data on screen.
       resetToDemoData()
     }
   }, [user, resetToDemoData])
 
+  const signedInUserId = user?.id ?? null
+
   useEffect(() => {
-    if (!supabase || !user) {
+    if (!supabase || !signedInUserId) {
       return
     }
 
-    if (clearedPortfolioRef.current && clearedUserIdRef.current === user.id) {
+    if (clearedPortfolioRef.current && clearedUserIdRef.current === signedInUserId) {
       return
     }
 
-    const userId = session?.user.id ?? user.id
+    const userId = signedInUserId
     const pending = syncRef.current
     const promise =
       pending && pending.userId === userId ? pending.promise : fetchCloudSnapshot(supabase, userId)
@@ -2335,6 +2503,8 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         if (!active) {
           return
         }
+
+        hydratedSnapshotUserIdRef.current = userId
 
         if (snapshot.workspaces.length === 0) {
           // A fresh owner has no buildings yet: keep the workspace empty so the
@@ -2445,7 +2615,85 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false
     }
-  }, [session, user])
+  }, [signedInUserId])
+
+  // Android can discard the tab while the camera/gallery picker is open. Keep a
+  // tiny snapshot of the current screen in sessionStorage (scoped per user) so
+  // the app comes back where it left off instead of on the showcase page.
+  useEffect(() => {
+    if (!authResolved || tenantPortal || publicListing || caretakerLocked) {
+      return
+    }
+
+    const scope = user?.id ?? 'demo'
+
+    if (restoredScreenScopeRef.current === scope) {
+      return
+    }
+
+    if (user && hydratedSnapshotUserIdRef.current !== user.id) {
+      return
+    }
+
+    restoredScreenScopeRef.current = scope
+
+    if (workspaces.length === 0) {
+      return
+    }
+
+    const saved = readRestorableScreen(scope)
+
+    if (!saved) {
+      return
+    }
+
+    setActivePage(saved.page)
+    setDashboardSectionState(saved.activeTab)
+    setDashboardUnitsFocus(saved.unitsFocus)
+
+    if (!saved.unitId || saved.modal !== 'unit') {
+      return
+    }
+
+    const unitExists = workspaces.some((workspace) =>
+      workspace.properties.some((property) =>
+        property.units.some((unit) => unit.id === saved.unitId),
+      ),
+    )
+
+    if (unitExists) {
+      setInspectUnitId(saved.unitId)
+    }
+  }, [authResolved, caretakerLocked, publicListing, tenantPortal, user, workspaces])
+
+  useEffect(() => {
+    if (tenantPortal || publicListing || caretakerLocked) {
+      return
+    }
+
+    const scope = user?.id ?? 'demo'
+
+    if (restoredScreenScopeRef.current !== scope) {
+      return
+    }
+
+    persistRestorableScreen(scope, {
+      page: activePage,
+      activeTab: dashboardSection,
+      unitsFocus: dashboardUnitsFocus,
+      unitId: inspectUnitId,
+      modal: inspectUnitId ? 'unit' : null,
+    })
+  }, [
+    activePage,
+    caretakerLocked,
+    dashboardSection,
+    dashboardUnitsFocus,
+    inspectUnitId,
+    publicListing,
+    tenantPortal,
+    user?.id,
+  ])
 
   // Caretaker field links have no owner session. Load only the public
   // directory (names, phones, active flag) for the active building: the PIN

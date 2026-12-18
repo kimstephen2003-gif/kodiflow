@@ -4265,6 +4265,7 @@ export function LandlordDashboard() {
     deleteExpense,
     deleteUnit,
     inspectUnitId,
+    inspectUnit,
     clearInspectUnit,
     selectProperty,
     selectWorkspace,
@@ -4405,6 +4406,16 @@ export function LandlordDashboard() {
     setDrawerFocusSection(focusSection)
     setSelectedUnitId(unitId)
   }
+
+  // Mirror the open drawer into the shared context so the screen snapshot can
+  // restore it after Android discards the tab.
+  useEffect(() => {
+    if (drawerUnitId) {
+      inspectUnit(drawerUnitId)
+    } else {
+      clearInspectUnit()
+    }
+  }, [clearInspectUnit, drawerUnitId, inspectUnit])
 
   const metrics = activePropertyMetrics
   const collectedPercent =
@@ -4802,7 +4813,7 @@ export function LandlordDashboard() {
                         onClick={() => {
                           selectWorkspace(workspace.id)
                           setWorkspaceMenuOpen(false)
-                          setSelectedUnitId(null)
+                          closeInvoiceDrawer()
                         }}
                         className={`focus-ring flex w-full items-center gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle ${
                           isActive ? 'bg-surface-subtle' : ''
@@ -4841,7 +4852,7 @@ export function LandlordDashboard() {
                         aria-checked={isActive}
                         onClick={() => {
                           selectProperty(property.id)
-                          setSelectedUnitId(null)
+                          closeInvoiceDrawer()
                           setWorkspaceMenuOpen(false)
                         }}
                         className={`focus-ring flex w-full items-center gap-sm rounded-sm px-sm py-sm text-left hover:bg-surface-subtle ${
