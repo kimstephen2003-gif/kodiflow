@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   Camera,
@@ -29,11 +29,13 @@ import type { MeterPhotoProof, Payment, PaymentMethod } from '../types/kodi'
 
 interface InvoiceDrawerProps {
   unitId: string
+  focusSection?: 'photos' | null
   onClose: () => void
 }
 
 interface InvoiceDrawerShellProps {
   unitId: string | null
+  focusSection?: 'photos' | null
   onClose: () => void
 }
 
@@ -73,17 +75,22 @@ function normalizeKenyanPhone(raw: string | null | undefined): string {
   return ''
 }
 
-export function InvoiceDrawer({ unitId, onClose }: InvoiceDrawerShellProps) {
+export function InvoiceDrawer({ unitId, focusSection, onClose }: InvoiceDrawerShellProps) {
   return (
     <AnimatePresence>
       {unitId ? (
-        <InvoiceDrawerContent key={unitId} unitId={unitId} onClose={onClose} />
+        <InvoiceDrawerContent
+          key={unitId}
+          unitId={unitId}
+          focusSection={focusSection}
+          onClose={onClose}
+        />
       ) : null}
     </AnimatePresence>
   )
 }
 
-function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
+function InvoiceDrawerContent({ unitId, focusSection, onClose }: InvoiceDrawerProps) {
   const {
     activeProperty,
     activeWorkspace,
@@ -112,6 +119,19 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
   } | null>(null)
   const [pendingAction, setPendingAction] = useState<'vacate' | 'delete' | null>(null)
   const [actionError, setActionError] = useState('')
+  const photosSectionRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (focusSection !== 'photos') {
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      photosSectionRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    }, 260)
+
+    return () => window.clearTimeout(timer)
+  }, [focusSection])
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -738,7 +758,7 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
             </div>
           </section>
 
-          <section aria-labelledby="room-photos">
+          <section ref={photosSectionRef} aria-labelledby="room-photos" className="scroll-mt-24">
             <h3 id="room-photos" className="text-label text-primary">
               Room photos
             </h3>

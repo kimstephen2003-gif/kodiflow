@@ -214,6 +214,7 @@ export interface KodiContextValue {
   openTenantPortal: (request?: TenantPortalRequest) => void
   closeTenantPortal: () => void
   publicListing: PublicListingRequest | null
+  openPublicListing: (request?: PublicListingRequest) => void
   closePublicListing: () => void
   verifiedTenantPhone: string | null
   loadVerifiedTenantPortal: (phone: string, secret: string) => Promise<void>
@@ -3165,6 +3166,28 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       params.delete('listings')
       params.delete('owner')
       params.delete('unit')
+    })
+  }, [])
+
+  const openPublicListing = useCallback((request: PublicListingRequest = {}) => {
+    setPublicListing(request)
+    updateUrlParams((params) => {
+      params.set('listings', '1')
+      params.delete('tenant')
+      params.delete('pay')
+      params.delete('phone')
+
+      if (request.ownerId) {
+        params.set('owner', request.ownerId)
+      } else {
+        params.delete('owner')
+      }
+
+      if (request.unitId) {
+        params.set('unit', request.unitId)
+      } else {
+        params.delete('unit')
+      }
     })
   }, [])
 
@@ -6800,6 +6823,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     openTenantPortal,
     closeTenantPortal,
     publicListing,
+    openPublicListing,
     closePublicListing,
     verifiedTenantPhone,
     loadVerifiedTenantPortal,

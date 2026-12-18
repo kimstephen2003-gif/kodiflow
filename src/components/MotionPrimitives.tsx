@@ -212,7 +212,7 @@ export function BackToTopButton() {
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.9, y: 8 }}
           transition={{ duration: 0.2, ease: 'easeOut' }}
-          className="focus-ring fixed bottom-6 right-6 z-40 inline-flex size-11 items-center justify-center rounded-full border border-primary-contrast/20 bg-primary text-primary-contrast shadow-elevated hover:border-accent"
+          className="focus-ring fixed bottom-24 right-4 z-40 inline-flex size-11 items-center justify-center rounded-full border border-primary-contrast/20 bg-primary text-primary-contrast shadow-elevated hover:border-accent lg:bottom-6 lg:right-6"
         >
           <ArrowUp className="size-4" aria-hidden="true" />
         </motion.button>

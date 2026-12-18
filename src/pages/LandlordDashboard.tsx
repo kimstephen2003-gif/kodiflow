@@ -4281,6 +4281,7 @@ export function LandlordDashboard() {
     focusDashboardUnits,
     openReceipt,
     openTenantPortal,
+    openPublicListing,
     setActivePage,
     setActiveRole,
   } = useKodi()
@@ -4290,6 +4291,7 @@ export function LandlordDashboard() {
   const [searchQuery, setSearchQuery] = useState('')
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false)
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null)
+  const [drawerFocusSection, setDrawerFocusSection] = useState<'photos' | null>(null)
   const [ledgerOpen, setLedgerOpen] = useState(false)
   const [expenseModalOpen, setExpenseModalOpen] = useState(false)
   const [addBuildingOpen, setAddBuildingOpen] = useState(false)
@@ -4395,7 +4397,13 @@ export function LandlordDashboard() {
 
   function closeInvoiceDrawer() {
     setSelectedUnitId(null)
+    setDrawerFocusSection(null)
     clearInspectUnit()
+  }
+
+  function openUnitDetails(unitId: string, focusSection: 'photos' | null = null) {
+    setDrawerFocusSection(focusSection)
+    setSelectedUnitId(unitId)
   }
 
   const metrics = activePropertyMetrics
@@ -5576,6 +5584,13 @@ export function LandlordDashboard() {
                 actionLabel="Open tenant portal"
                 onAction={() => openTenantPortal()}
               />
+              <SectionActionCard
+                icon={Share2}
+                title="Vacant Listings"
+                description="Preview the public vacant-unit page with room photos."
+                actionLabel="Open listings page"
+                onAction={() => openPublicListing({ ownerId: user?.id })}
+              />
             </div>
           </section>
         </div>
@@ -5716,12 +5731,19 @@ export function LandlordDashboard() {
                   const photoCount = getUnitPhotos(unit.id).length
 
                   return (
-                    <button
+                    <div
                       key={unit.id}
-                      type="button"
-                      onClick={() => openUnit(billing)}
-                      aria-label={`Edit unit ${unit.unitNumber}`}
-                      className="focus-ring w-full min-w-0 rounded-md border border-border bg-surface p-md text-left shadow-card transition-colors active:bg-surface-subtle"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openUnitDetails(unit.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          openUnitDetails(unit.id)
+                        }
+                      }}
+                      aria-label={`Open unit ${unit.unitNumber} details`}
+                      className="focus-ring w-full min-w-0 cursor-pointer rounded-md border border-border bg-surface p-md text-left shadow-card transition-colors active:bg-surface-subtle"
                     >
                       <div className="flex items-start justify-between gap-sm">
                         <div className="min-w-0">
@@ -5736,9 +5758,17 @@ export function LandlordDashboard() {
                         <div className="flex shrink-0 flex-col items-end gap-xs">
                           <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
                           {unit.status === 'vacant' ? (
-                            <span className="rounded-full border border-border bg-background px-sm py-xs text-caption text-text-muted">
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                openUnitDetails(unit.id, 'photos')
+                              }}
+                              aria-label={`Open room photos for unit ${unit.unitNumber}`}
+                              className="focus-ring rounded-full border border-border bg-background px-sm py-xs text-caption text-text-muted hover:border-royal/50 hover:text-royal"
+                            >
                               {photoCount > 0 ? `${photoCount} photos` : 'No photos'}
-                            </span>
+                            </button>
                           ) : null}
                         </div>
                       </div>
@@ -5780,7 +5810,7 @@ export function LandlordDashboard() {
                           {formatKes(billing.balanceDue)}
                         </span>
                       </div>
-                    </button>
+                    </div>
                   )
                 })
               ) : (
@@ -6072,7 +6102,11 @@ export function LandlordDashboard() {
         </>
       )}
 
-      <InvoiceDrawer unitId={drawerUnitId} onClose={closeInvoiceDrawer} />
+      <InvoiceDrawer
+        unitId={drawerUnitId}
+        focusSection={drawerFocusSection}
+        onClose={closeInvoiceDrawer}
+      />
       <AnimatePresence>
         {expenseModalOpen ? (
           <ExpenseFormModal
