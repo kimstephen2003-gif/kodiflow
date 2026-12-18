@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="KodiFlow app icon">
-  <rect width="512" height="512" rx="112" fill="#1C1917" />
-  <rect x="120" y="96" width="72" height="320" rx="12" fill="#F8F6F2" />
-  <path d="M192 256 328 96 424 96 280 256 424 416 328 416Z" fill="#C98236" />
+  <rect width="512" height="512" rx="112" fill="#1E3A8A" />
+  <rect x="128" y="112" width="52" height="288" fill="#FCFBF7" />
+  <path d="M180 256 300 112 366 112 246 256 366 400 300 400Z" fill="#FCFBF7" />
+  <rect x="140" y="336" width="28" height="64" fill="#1E3A8A" />
 </svg>

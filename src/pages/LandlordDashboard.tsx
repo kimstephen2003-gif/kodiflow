@@ -65,6 +65,7 @@ import { AuditTrailModal } from '../components/AuditTrailModal'
 import { BillingCycleModal } from '../components/BillingCycleModal'
 import { Button } from '../components/Button'
 import { ConfirmDeleteButton } from '../components/ConfirmDeleteButton'
+import { DataBackupCard } from '../components/DataBackupCard'
 import { ExpenseFormModal } from '../components/ExpenseFormModal'
 import { InvoiceDrawer } from '../components/InvoiceDrawer'
 import { KraTaxReportModal, kraDeadlineSnapshot } from '../components/KraTaxReportModal'
@@ -5519,6 +5520,8 @@ export function LandlordDashboard() {
               />
             </div>
           </section>
+
+          <DataBackupCard />
 
           <section aria-label="Team and audit">
             <h2 className="text-section text-primary">Team &amp; audit</h2>
