@@ -630,9 +630,19 @@ export function LandingPage() {
             </div>
           </div>
         </div>
-        <div className="border-t border-border px-md py-md text-center text-caption text-text-muted">
-          KodiFlow Rental &amp; Property Management | Support &amp; Development:{' '}
-          {SUPPORT_PROVIDER}
+        <div className="flex flex-col items-center justify-between gap-xs border-t border-border px-md py-md text-center text-caption text-text-muted sm:flex-row sm:text-left">
+          <p>
+            KodiFlow Rental &amp; Property Management | Support &amp; Development:{' '}
+            {SUPPORT_PROVIDER}
+          </p>
+          <div className="flex items-center gap-md">
+            <a href="/?privacy=1" className="focus-ring rounded-sm hover:text-royal">
+              Privacy Policy
+            </a>
+            <a href="/?terms=1" className="focus-ring rounded-sm hover:text-royal">
+              Terms of Service
+            </a>
+          </div>
         </div>
       </footer>
     </div>

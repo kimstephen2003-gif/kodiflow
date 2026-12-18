@@ -4,6 +4,7 @@ import { AlertTriangle, Loader2, X } from 'lucide-react'
 import { AuthModal } from './components/AuthModal'
 import { Footer } from './components/Footer'
 import { LandingPage } from './components/LandingPage'
+import { LegalPage } from './components/LegalPage'
 import { BackToTopButton, CustomCursor } from './components/MotionPrimitives'
 import { Navbar } from './components/Navbar'
 import { ReceiptPrintModal } from './components/ReceiptPrintModal'
@@ -149,19 +150,28 @@ function App() {
   const [oauthError, setOauthError] = useState<string | null>(readOAuthError)
   const standalone = useMemo(() => isStandaloneDisplay(), [])
   const params = new URLSearchParams(window.location.search)
+  const legalView: 'privacy' | 'terms' | null =
+    params.get('privacy') === '1'
+      ? 'privacy'
+      : params.get('terms') === '1'
+        ? 'terms'
+        : null
   const forceHome = params.get('home') === '1' || params.get('welcome') === '1'
   const portalRoute = Boolean(tenantPortal || publicListing)
-  const authPending = !authResolved && !portalRoute && !forceHome && !caretakerLocked
+  const authPending =
+    !authResolved && !portalRoute && !forceHome && !caretakerLocked && !legalView
   const bootRedirectPending =
     authResolved &&
     !bootRouted &&
     !forceHome &&
     !portalRoute &&
+    !legalView &&
     !caretakerLocked &&
     (Boolean(user) || demoMode || standalone) &&
     activePage === 'showcase'
   const showLanding =
     !portalRoute &&
+    !legalView &&
     (forceHome ||
       (authResolved &&
         !user &&
@@ -214,6 +224,7 @@ function App() {
 
     if (
       !forceHome &&
+      !legalView &&
       !tenantPortal &&
       !publicListing &&
       !caretakerLocked &&
@@ -227,6 +238,7 @@ function App() {
     caretakerLocked,
     demoMode,
     forceHome,
+    legalView,
     publicListing,
     setActivePage,
     standalone,
@@ -247,14 +259,19 @@ function App() {
   }, [user])
 
   useEffect(() => {
-    document.title = tenantPortal
-      ? 'Tenant Portal | KodiFlow'
-      : showLanding
-        ? 'KodiFlow | Rental & Property Management'
-        : effectivePage === 'showcase'
-          ? 'KodiFlow | Apartment & Hostel Management'
-          : `${ownerDisplayName} | KodiFlow`
-  }, [effectivePage, ownerDisplayName, showLanding, tenantPortal])
+    document.title =
+      legalView === 'privacy'
+        ? 'Privacy Policy | KodiFlow'
+        : legalView === 'terms'
+          ? 'Terms of Service | KodiFlow'
+          : tenantPortal
+            ? 'Tenant Portal | KodiFlow'
+            : showLanding
+              ? 'KodiFlow | Rental & Property Management'
+              : effectivePage === 'showcase'
+                ? 'KodiFlow | Apartment & Hostel Management'
+                : `${ownerDisplayName} | KodiFlow`
+  }, [effectivePage, legalView, ownerDisplayName, showLanding, tenantPortal])
 
   const oauthBanner = oauthError ? (
     <div className="mx-auto flex w-full max-w-page items-start justify-between gap-sm px-md pt-md lg:px-lg">
@@ -307,6 +324,16 @@ function App() {
       <MotionConfig reducedMotion="user">
         <SmoothScroll>
           <TenantPortal />
+        </SmoothScroll>
+      </MotionConfig>
+    )
+  }
+
+  if (legalView) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <SmoothScroll>
+          <LegalPage kind={legalView} />
         </SmoothScroll>
       </MotionConfig>
     )

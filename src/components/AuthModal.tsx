@@ -841,13 +841,21 @@ export function AuthModal() {
                   WhatsApp
                 </a>
               </p>
-              <button
-                type="button"
-                onClick={handleBackHome}
-                className="focus-ring self-start rounded-sm text-royal hover:text-electric sm:self-auto"
-              >
-                Back to Home
-              </button>
+              <div className="flex items-center gap-sm self-start sm:self-auto">
+                <a
+                  href="/?privacy=1"
+                  className="focus-ring rounded-sm text-royal hover:text-electric"
+                >
+                  Privacy
+                </a>
+                <button
+                  type="button"
+                  onClick={handleBackHome}
+                  className="focus-ring rounded-sm text-royal hover:text-electric"
+                >
+                  Back to Home
+                </button>
+              </div>
             </div>
           </motion.div>
         </motion.div>
