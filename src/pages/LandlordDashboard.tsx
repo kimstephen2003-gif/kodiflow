@@ -3454,7 +3454,9 @@ function DesktopSidebar({
   ]
 
   return (
-    <aside className="hidden bg-royal text-royal-contrast lg:flex lg:h-full lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:overscroll-contain">
+    <aside
+      className="hidden bg-royal text-royal-contrast lg:flex lg:h-full lg:min-h-0 lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto"
+    >
       <div className="flex items-center gap-sm px-lg pb-md pt-lg">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-white/15 font-display text-section font-bold text-white">
           K
@@ -3504,7 +3506,7 @@ function DesktopSidebar({
         {portfolioOpen ? (
           <div
             id="desktop-portfolio-panel"
-            className="royal-scrollbar mt-sm max-h-72 overflow-y-auto overscroll-contain rounded-md border border-white/15 bg-royal-deep p-xs"
+            className="royal-scrollbar mt-sm max-h-72 overflow-y-auto rounded-md border border-white/15 bg-royal-deep p-xs"
           >
             <p className="px-sm py-xs text-[10px] uppercase tracking-[0.14em] text-royal-muted">
               Workspaces
@@ -3566,7 +3568,7 @@ function DesktopSidebar({
 
       <nav
         aria-label="Workspace sections"
-        className="royal-scrollbar mt-md min-h-0 flex-1 overflow-y-auto overscroll-contain px-md pb-md"
+        className="royal-scrollbar mt-md min-h-0 flex-1 overflow-y-auto px-md pb-md"
       >
         {navGroups.map((group) => (
           <div key={group.label} className="mb-md">
@@ -4682,7 +4684,7 @@ export function LandlordDashboard() {
         : 'primary'
 
   return (
-    <div className="lg:flex lg:h-screen lg:h-dvh lg:overflow-hidden">
+    <div data-workspace-scroll className="lg:flex lg:h-screen lg:overflow-hidden">
       <DesktopSidebar
         section={section}
         filter={filter}
@@ -4697,7 +4699,7 @@ export function LandlordDashboard() {
       />
       <div
         ref={mainRef}
-        className="lg:h-full lg:min-w-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain"
+        className="lg:h-full lg:min-h-0 lg:min-w-0 lg:flex-1 lg:overflow-y-auto"
       >
       <div className="mx-auto max-w-page px-md py-xl lg:px-lg lg:py-2xl">
       <header className="border-b border-border pb-lg lg:flex lg:flex-wrap lg:items-center lg:justify-between lg:gap-md">
