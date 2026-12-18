@@ -157,6 +157,9 @@ export interface KodiContextValue {
   setActivePage: (page: NavView) => void
   activeRole: Role
   setActiveRole: (role: Role) => void
+  authResolved: boolean
+  demoMode: boolean
+  enterDemoMode: () => void
   caretakerLocked: boolean
   lockToCaretakerMode: () => void
   unlockLandlordAccess: (pin: string) => boolean
@@ -421,6 +424,7 @@ export type MeterPhotoMap = Record<string, MeterPhotoProof>
 const METER_PHOTOS_STORAGE_KEY = 'kodiflow.meter-photos.v1'
 const CARETAKER_PIN_STORAGE_KEY = 'kodiflow.caretaker-pin.v1'
 const CARETAKER_LOCK_STORAGE_KEY = 'kodiflow.caretaker-lock.v1'
+const DEMO_MODE_STORAGE_KEY = 'kodiflow.demo-mode.v1'
 const MAINTENANCE_TICKETS_STORAGE_KEY = 'kodiflow.maintenance-tickets.v1'
 const DEFAULT_CARETAKER_PIN = '1234'
 
@@ -469,6 +473,34 @@ function readInitialLockState(): boolean {
     return window.localStorage.getItem(CARETAKER_LOCK_STORAGE_KEY) === 'locked'
   } catch {
     return false
+  }
+}
+
+function readDemoMode(): boolean {
+  if (typeof window === 'undefined') {
+    return false
+  }
+
+  try {
+    return window.sessionStorage.getItem(DEMO_MODE_STORAGE_KEY) === 'active'
+  } catch {
+    return false
+  }
+}
+
+function persistDemoMode(active: boolean): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    if (active) {
+      window.sessionStorage.setItem(DEMO_MODE_STORAGE_KEY, 'active')
+    } else {
+      window.sessionStorage.removeItem(DEMO_MODE_STORAGE_KEY)
+    }
+  } catch {
+    // Demo state stays in memory when storage is unavailable.
   }
 }
 
@@ -2107,6 +2139,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [activeRole, setActiveRoleState] = useState<Role>(
     readInitialLockState() ? 'caretaker' : 'landlord',
   )
+  const [demoMode, setDemoMode] = useState(readDemoMode)
   const [caretakerLocked, setCaretakerLocked] = useState<boolean>(readInitialLockState)
   const [caretakerPin, setCaretakerPin] = useState<string>(readStoredCaretakerPin)
   const [dashboardSection, setDashboardSectionState] = useState<DashboardSection>('overview')
@@ -2283,10 +2316,13 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       typeof metadata.owner_name === 'string' ? metadata.owner_name.trim() : ''
     const metadataFullName =
       typeof metadata.full_name === 'string' ? metadata.full_name.trim() : ''
+    const metadataName =
+      typeof metadata.name === 'string' ? metadata.name.trim() : ''
 
     return (
       metadataOwnerName ||
       metadataFullName ||
+      metadataName ||
       workspaces[0]?.ownerName ||
       signedInUser.email?.split('@')[0] ||
       'My Portfolio'
@@ -2503,6 +2539,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
 
         return
       }
+
+      // A genuinely different user (or the first hydration): leave Demo Mode
+      // immediately so a Google sign-in lands in the isolated owner account.
+      setDemoMode(false)
+      persistDemoMode(false)
 
       // A genuinely different user (or the first hydration): let the workspace
       // effects load that user's data from scratch.
@@ -3382,6 +3423,21 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const closeAuthModal = useCallback(() => {
     setIsAuthModalOpen(false)
   }, [])
+
+  const enterDemoMode = useCallback(() => {
+    if (!user) {
+      setDemoMode(true)
+      persistDemoMode(true)
+    }
+
+    setActivePage('workspace')
+    setActiveRoleState('landlord')
+    setIsAuthModalOpen(false)
+    updateUrlParams((params) => {
+      params.delete('home')
+      params.delete('welcome')
+    })
+  }, [user])
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (!supabase) {
@@ -7617,6 +7673,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setActivePage,
     activeRole,
     setActiveRole,
+    authResolved,
+    demoMode,
+    enterDemoMode,
     caretakerLocked,
     lockToCaretakerMode,
     unlockLandlordAccess,

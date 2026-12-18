@@ -1,7 +1,9 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
+import { AlertTriangle, Loader2, X } from 'lucide-react'
 import { AuthModal } from './components/AuthModal'
 import { Footer } from './components/Footer'
+import { LandingPage } from './components/LandingPage'
 import { BackToTopButton, CustomCursor } from './components/MotionPrimitives'
 import { Navbar } from './components/Navbar'
 import { ReceiptPrintModal } from './components/ReceiptPrintModal'
@@ -13,9 +15,121 @@ import { LandingShowcase } from './pages/LandingShowcase'
 import { TenantPortal } from './pages/TenantPortal'
 import { VacantListingsPage } from './pages/VacantListingsPage'
 
+function isStandaloneDisplay(): boolean {
+  if (typeof window === 'undefined') {
+    return false
+  }
+
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true
+  )
+}
+
+function readOAuthError(): string | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  const params = new URLSearchParams(window.location.search)
+  const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+  const error = params.get('error') ?? hashParams.get('error')
+  const description =
+    params.get('error_description') ?? hashParams.get('error_description')
+
+  if (!error && !description) {
+    return null
+  }
+
+  return (description ?? error ?? '').replace(/\+/g, ' ')
+}
+
+// Only the error keys are removed, so ?code= and #access_token= stay available
+// for Supabase to parse after mount.
+function stripOAuthErrorParams(): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  const url = new URL(window.location.href)
+  const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''))
+
+  for (const key of ['error', 'error_description', 'error_code', 'error_uri']) {
+    url.searchParams.delete(key)
+    hashParams.delete(key)
+  }
+
+  const nextHash = hashParams.toString()
+  window.history.replaceState(
+    null,
+    '',
+    `${url.pathname}${url.search}${nextHash ? `#${nextHash}` : ''}`,
+  )
+}
+
+// Called only after Supabase has produced a user, never before it parses the
+// callback, so the session exchange is never interrupted.
+function stripOAuthSessionParams(): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  const url = new URL(window.location.href)
+  const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''))
+  const sessionKeys = [
+    'code',
+    'access_token',
+    'refresh_token',
+    'expires_in',
+    'expires_at',
+    'token_type',
+    'provider_token',
+    'state',
+  ]
+  let changed = false
+
+  for (const key of sessionKeys) {
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key)
+      changed = true
+    }
+
+    if (hashParams.has(key)) {
+      hashParams.delete(key)
+      changed = true
+    }
+  }
+
+  if (!changed) {
+    return
+  }
+
+  const nextHash = hashParams.toString()
+  window.history.replaceState(
+    null,
+    '',
+    `${url.pathname}${url.search}${nextHash ? `#${nextHash}` : ''}`,
+  )
+}
+
+function AppLoading() {
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-sm bg-background text-text">
+        <span className="flex size-12 items-center justify-center rounded-lg bg-royal font-display text-xl font-extrabold text-primary-contrast shadow-card">
+          K
+        </span>
+        <p className="text-label text-text-muted">Opening KodiFlow…</p>
+        <Loader2 className="size-4 animate-spin text-royal" aria-hidden="true" />
+      </div>
+    </MotionConfig>
+  )
+}
+
 function App() {
   const {
     activePage,
+    setActivePage,
     activeRole,
     activeProperty,
     ownerDisplayName,
@@ -27,15 +141,44 @@ function App() {
     closeReceipt,
     tenantPortal,
     publicListing,
+    user,
+    demoMode,
+    authResolved,
   } = useKodi()
+  const [bootRouted, setBootRouted] = useState(false)
+  const [oauthError, setOauthError] = useState<string | null>(readOAuthError)
+  const standalone = useMemo(() => isStandaloneDisplay(), [])
+  const params = new URLSearchParams(window.location.search)
+  const forceHome = params.get('home') === '1' || params.get('welcome') === '1'
+  const portalRoute = Boolean(tenantPortal || publicListing)
+  const authPending = !authResolved && !portalRoute && !forceHome && !caretakerLocked
+  const bootRedirectPending =
+    authResolved &&
+    !bootRouted &&
+    !forceHome &&
+    !portalRoute &&
+    !caretakerLocked &&
+    (Boolean(user) || demoMode || standalone) &&
+    activePage === 'showcase'
+  const showLanding =
+    !portalRoute &&
+    (forceHome ||
+      (authResolved &&
+        !user &&
+        !demoMode &&
+        !standalone &&
+        !caretakerLocked &&
+        activePage === 'showcase'))
   const effectivePage = caretakerLocked ? 'workspace' : activePage
   const effectiveRole = caretakerLocked ? 'caretaker' : activeRole
-  const activeViewKey = effectivePage === 'showcase' ? 'showcase' : `workspace-${effectiveRole}`
+  const activeViewKey =
+    effectivePage === 'showcase' ? 'showcase' : `workspace-${effectiveRole}`
   const mobileNavVisible =
     !caretakerLocked && !(effectivePage === 'workspace' && effectiveRole === 'caretaker')
   // The landlord workspace swaps the top bar for the Indigo Royal sidebar on
   // desktop, so the global chrome steps aside at lg and above only.
-  const desktopWorkspaceShell = effectivePage === 'workspace' && effectiveRole === 'landlord'
+  const desktopWorkspaceShell =
+    effectivePage === 'workspace' && effectiveRole === 'landlord'
   const receiptPayment = receiptPaymentId
     ? (payments.find((payment) => payment.id === receiptPaymentId) ?? null)
     : null
@@ -63,12 +206,75 @@ function App() {
   }, [activeProperty.id, receiptTargetPropertyId, selectProperty])
 
   useEffect(() => {
+    if (!authResolved || bootRouted) {
+      return
+    }
+
+    setBootRouted(true)
+
+    if (
+      !forceHome &&
+      !tenantPortal &&
+      !publicListing &&
+      !caretakerLocked &&
+      (user || demoMode || standalone)
+    ) {
+      setActivePage('workspace')
+    }
+  }, [
+    authResolved,
+    bootRouted,
+    caretakerLocked,
+    demoMode,
+    forceHome,
+    publicListing,
+    setActivePage,
+    standalone,
+    tenantPortal,
+    user,
+  ])
+
+  useEffect(() => {
+    if (oauthError) {
+      stripOAuthErrorParams()
+    }
+  }, [oauthError])
+
+  useEffect(() => {
+    if (user) {
+      stripOAuthSessionParams()
+    }
+  }, [user])
+
+  useEffect(() => {
     document.title = tenantPortal
-      ? 'Tenant Portal — KodiFlow'
-      : effectivePage === 'showcase'
-        ? 'KodiFlow — Apartment & Hostel Management'
-        : `${ownerDisplayName} — KodiFlow`
-  }, [effectivePage, ownerDisplayName, tenantPortal])
+      ? 'Tenant Portal | KodiFlow'
+      : showLanding
+        ? 'KodiFlow | Rental & Property Management'
+        : effectivePage === 'showcase'
+          ? 'KodiFlow | Apartment & Hostel Management'
+          : `${ownerDisplayName} | KodiFlow`
+  }, [effectivePage, ownerDisplayName, showLanding, tenantPortal])
+
+  const oauthBanner = oauthError ? (
+    <div className="mx-auto flex w-full max-w-page items-start justify-between gap-sm px-md pt-md lg:px-lg">
+      <p
+        role="alert"
+        className="flex flex-1 items-start gap-xs rounded-sm border border-danger/30 bg-surface px-sm py-xs text-caption text-danger"
+      >
+        <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        {oauthError}
+      </p>
+      <button
+        type="button"
+        onClick={() => setOauthError(null)}
+        aria-label="Dismiss sign-in error"
+        className="focus-ring inline-flex size-7 shrink-0 items-center justify-center rounded-sm border border-border bg-surface text-text-muted hover:text-text"
+      >
+        <X className="size-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  ) : null
 
   if (
     receiptUnitId &&
@@ -106,6 +312,22 @@ function App() {
     )
   }
 
+  if (authPending || bootRedirectPending) {
+    return <AppLoading />
+  }
+
+  if (showLanding) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <SmoothScroll>
+          {oauthBanner}
+          <LandingPage />
+          <AuthModal />
+        </SmoothScroll>
+      </MotionConfig>
+    )
+  }
+
   return (
     <MotionConfig reducedMotion="user">
       <SmoothScroll>
@@ -116,6 +338,7 @@ function App() {
               : ''
           }`}
         >
+          {oauthBanner}
           <Navbar hideOnDesktop={desktopWorkspaceShell} />
 
           <main className="flex-1">

@@ -72,6 +72,7 @@ import { InvoiceDrawer } from '../components/InvoiceDrawer'
 import { KraTaxReportModal, kraDeadlineSnapshot } from '../components/KraTaxReportModal'
 import { ModalShell } from '../components/ModalShell'
 import { MonthEndRolloverCard } from '../components/MonthEndRolloverCard'
+import { PlatformSupportCard } from '../components/PlatformSupportCard'
 import { PortfolioLedgerModal } from '../components/PortfolioLedgerModal'
 import { PropertyExpensesSection } from '../components/PropertyExpensesSection'
 import { PropertySetupWizard } from '../components/PropertySetupWizard'
@@ -5523,6 +5524,8 @@ export function LandlordDashboard() {
           </section>
 
           <DataBackupCard />
+
+          <PlatformSupportCard />
 
           <section aria-label="Team and audit">
             <h2 className="text-section text-primary">Team &amp; audit</h2>

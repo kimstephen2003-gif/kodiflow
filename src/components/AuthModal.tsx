@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   AlertCircle,
@@ -14,9 +14,16 @@ import {
   X,
 } from 'lucide-react'
 import { Button } from './Button'
+import { WhatsAppIcon } from './WhatsAppIcon'
 import { useKodi } from '../context/KodiContext'
 import { checkRateLimit, resetRateLimit } from '../lib/security'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
+import {
+  SUPPORT_PHONE_DISPLAY,
+  SUPPORT_PHONE_HREF,
+  SUPPORT_PROVIDER,
+  SUPPORT_WHATSAPP_URL,
+} from '../lib/support'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -44,6 +51,8 @@ export function AuthModal() {
     signIn,
     signUp,
     setActivePage,
+    enterDemoMode,
+    user,
   } = useKodi()
   const [ownerName, setOwnerName] = useState('')
   const [email, setEmail] = useState('')
@@ -55,7 +64,9 @@ export function AuthModal() {
   const [formError, setFormError] = useState('')
   const [info, setInfo] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [oauthBusy, setOauthBusy] = useState(false)
   const [forgotBusy, setForgotBusy] = useState(false)
+  const previousUserIdRef = useRef<string | null>(user?.id ?? null)
   const [lockout, setLockout] = useState<{
     mode: 'signin' | 'signup' | 'forgot'
     message: string
@@ -89,6 +100,22 @@ export function AuthModal() {
     setFormError('')
     setInfo('')
   }, [isAuthModalOpen])
+
+  // Close only on a genuine sign-in transition. Token refreshes and metadata
+  // updates keep the same user id, so they never close an unrelated modal.
+  useEffect(() => {
+    const nextUserId = user?.id ?? null
+    const previousUserId = previousUserIdRef.current
+    previousUserIdRef.current = nextUserId
+
+    if (!nextUserId || previousUserId === nextUserId || !isAuthModalOpen) {
+      return
+    }
+
+    clearHomeRequest()
+    closeAuthModal()
+    setActivePage('workspace')
+  }, [closeAuthModal, isAuthModalOpen, setActivePage, user])
 
   useEffect(() => {
     if (!lockout || lockout.seconds <= 0) {
@@ -242,6 +269,55 @@ export function AuthModal() {
     }
   }
 
+  async function handleGoogle() {
+    if (!supabase) {
+      setFormError('Cloud sign-in is not configured. Add Supabase environment variables.')
+      return
+    }
+
+    setOauthBusy(true)
+    setFormError('')
+
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: `${window.location.origin}/`,
+      },
+    })
+
+    if (error) {
+      setFormError(error.message)
+      setOauthBusy(false)
+    }
+  }
+
+  function clearHomeRequest() {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    const url = new URL(window.location.href)
+    url.searchParams.delete('home')
+    url.searchParams.delete('welcome')
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+  }
+
+  function handleBackHome() {
+    closeAuthModal()
+    setActivePage('showcase')
+
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      url.searchParams.set('home', '1')
+      url.searchParams.delete('welcome')
+      window.history.replaceState(
+        null,
+        '',
+        `${url.pathname}${url.search}${url.hash}`,
+      )
+    }
+  }
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
 
@@ -322,12 +398,14 @@ export function AuthModal() {
         resetRateLimit(`owner_signin:${normalizedEmail}`)
         resetRateLimit('owner_signin_device')
         setLockout(null)
+        clearHomeRequest()
         closeAuthModal()
         setActivePage('workspace')
       } else {
         const hasSession = await signUp(ownerName, email, password)
 
         if (hasSession) {
+          clearHomeRequest()
           closeAuthModal()
           setActivePage('workspace')
         } else {
@@ -455,6 +533,29 @@ export function AuthModal() {
                 accounts. The demo workspace stays fully available.
               </p>
             ) : null}
+
+            <div className="mt-md space-y-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleGoogle()
+                }}
+                disabled={oauthBusy || !isSupabaseConfigured}
+                className="focus-ring inline-flex w-full items-center justify-center gap-sm rounded-md border border-[#E2DDD2] bg-white px-md py-sm text-label font-semibold text-[#1E293B] hover:bg-[#F6F3EC] disabled:cursor-not-allowed disabled:opacity-[var(--opacity-disabled)]"
+              >
+                {oauthBusy ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <GoogleIcon />
+                )}
+                {oauthBusy ? 'Redirecting to Google…' : 'Continue with Google'}
+              </button>
+              <div className="flex items-center gap-sm text-caption text-text-muted">
+                <span className="h-px flex-1 bg-border" aria-hidden="true" />
+                or continue with email
+                <span className="h-px flex-1 bg-border" aria-hidden="true" />
+              </div>
+            </div>
 
             <form
               onSubmit={handleSubmit}
@@ -713,13 +814,41 @@ export function AuthModal() {
                 No account needed to explore.{' '}
                 <button
                   type="button"
-                  onClick={closeAuthModal}
+                  onClick={enterDemoMode}
                   className="focus-ring rounded-sm font-semibold text-accent hover:text-accent-hover"
                 >
                   Continue in demo mode
                 </button>
               </p>
             </form>
+
+            <div className="mt-md flex flex-col gap-xs border-t border-border pt-sm text-caption text-text-muted sm:flex-row sm:items-center sm:justify-between">
+              <p className="flex flex-wrap items-center gap-xs">
+                Need help? {SUPPORT_PROVIDER}:
+                <a
+                  href={SUPPORT_PHONE_HREF}
+                  className="focus-ring rounded-sm text-royal hover:underline"
+                >
+                  {SUPPORT_PHONE_DISPLAY}
+                </a>
+                <a
+                  href={SUPPORT_WHATSAPP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="focus-ring inline-flex items-center gap-xs rounded-sm text-success hover:underline"
+                >
+                  <WhatsAppIcon className="size-3.5" />
+                  WhatsApp
+                </a>
+              </p>
+              <button
+                type="button"
+                onClick={handleBackHome}
+                className="focus-ring self-start rounded-sm text-royal hover:text-electric sm:self-auto"
+              >
+                Back to Home
+              </button>
+            </div>
           </motion.div>
         </motion.div>
       ) : null}
@@ -911,5 +1040,28 @@ export function AuthModal() {
         ) : null}
       </AnimatePresence>
     </>
+  )
+}
+
+function GoogleIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-4" aria-hidden="true" focusable="false">
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3h3.86c2.26-2.09 3.56-5.17 3.56-8.87Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09A11.99 11.99 0 0 0 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.27 14.29a7.2 7.2 0 0 1 0-4.58V6.62H1.29a12 12 0 0 0 0 10.76l3.98-3.09Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.29 6.62l3.98 3.09C6.22 6.86 8.87 4.75 12 4.75Z"
+      />
+    </svg>
   )
 }
