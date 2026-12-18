@@ -554,51 +554,53 @@ h4.text-primary {
   }
 }
 
-/* Landing page preview: lightweight looping highlights, no animation package. */
-@keyframes landing-preview-highlight {
-  0%,
-  100% {
-    border-color: var(--color-border);
-    box-shadow: var(--shadow-card);
-    transform: translateY(0);
+/* Landing page preview panel fade, no animation package. */
+@keyframes landing-panel-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
 
-  5%,
-  28% {
-    border-color: color-mix(in srgb, var(--color-electric) 55%, var(--color-border));
-    box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12), var(--shadow-elevated);
-    transform: translateY(-2px);
-  }
-
-  33% {
-    border-color: var(--color-border);
-    box-shadow: var(--shadow-card);
+  to {
+    opacity: 1;
     transform: translateY(0);
   }
 }
 
-@keyframes landing-pill-float {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-
-  50% {
-    transform: translateY(-4px);
-  }
-}
-
-.landing-preview-card {
-  animation: landing-preview-highlight 7.5s ease-in-out infinite;
-}
-
-.landing-status-pill {
-  animation: landing-pill-float 4.5s ease-in-out infinite;
+.landing-panel-fade {
+  animation: landing-panel-fade-in 0.35s ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .landing-preview-card,
-  .landing-status-pill {
+  .landing-panel-fade {
     animation: none;
   }
+}
+
+/* Keep Tailwind's max-width scale intact. The app's named spacing keys
+   (--spacing-md and friends) otherwise win the max-w-* lookup and collapse
+   text containers to a few pixels. These rules are intentionally unlayered so
+   they beat the generated utilities layer without !important. */
+.max-w-xs {
+  max-width: 20rem;
+}
+
+.max-w-sm {
+  max-width: 24rem;
+}
+
+.max-w-md {
+  max-width: 28rem;
+}
+
+.max-w-lg {
+  max-width: 32rem;
+}
+
+.max-w-xl {
+  max-width: 36rem;
+}
+
+.max-w-2xl {
+  max-width: 42rem;
 }

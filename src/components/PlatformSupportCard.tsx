@@ -42,7 +42,7 @@ export function PlatformSupportCard() {
           className="focus-ring inline-flex items-center justify-center gap-sm rounded-md border border-success/30 bg-success-soft px-md py-sm text-label text-success hover:border-success/60 hover:bg-success hover:text-white"
         >
           <WhatsAppIcon className="size-4" />
-          Chat on WhatsApp: {SUPPORT_PHONE_DISPLAY}
+          Chat on WhatsApp
         </a>
       </div>
     </section>

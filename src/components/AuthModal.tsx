@@ -9,6 +9,7 @@ import {
   Loader2,
   LockKeyhole,
   Mail,
+  Phone,
   Plus,
   UserRound,
   X,
@@ -827,8 +828,9 @@ export function AuthModal() {
                 Need help? {SUPPORT_PROVIDER}:
                 <a
                   href={SUPPORT_PHONE_HREF}
-                  className="focus-ring rounded-sm text-royal hover:underline"
+                  className="focus-ring inline-flex items-center gap-1 rounded-sm text-royal hover:underline"
                 >
+                  <Phone className="size-3.5" aria-hidden="true" />
                   {SUPPORT_PHONE_DISPLAY}
                 </a>
                 <a
