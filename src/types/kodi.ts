@@ -678,6 +678,34 @@ export interface SubmitRentalApplicationInput {
   notes?: string
 }
 
+export interface UnitPhoto {
+  id: string
+  unitId: string
+  userId: string | null
+  storagePath: string
+  publicUrl: string
+  roomLabel: string
+  caption: string
+  sortOrder: number
+  isCover: boolean
+  createdAt: string
+}
+
+export interface AddUnitPhotoInput {
+  unitId: string
+  file: File
+  roomLabel: string
+  caption?: string
+  isCover?: boolean
+}
+
+export interface UpdateUnitPhotoInput {
+  roomLabel?: string
+  caption?: string
+  isCover?: boolean
+  sortOrder?: number
+}
+
 export interface BillingRollover {
   id: string
   userId: string | null

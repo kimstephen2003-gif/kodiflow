@@ -9,6 +9,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { RentalApplicationModal } from '../components/RentalApplicationModal'
+import { UnitPhotoGallery } from '../components/UnitPhotoGallery'
 import { useKodi } from '../context/KodiContext'
 import { supabase } from '../lib/supabase'
 import { formatKes } from '../lib/format'
@@ -17,7 +18,12 @@ import {
   publicVacantUnitFromRow,
   type PublicVacantUnitRow,
 } from '../lib/vacantListings'
-import type { PublicVacantUnit } from '../types/kodi'
+import {
+  groupUnitPhotos,
+  unitPhotoFromRow,
+  type UnitPhotoRow,
+} from '../lib/unitPhoto'
+import type { PublicVacantUnit, UnitPhoto } from '../types/kodi'
 
 function utilityRuleLabel(unit: PublicVacantUnit): string {
   if (unit.electricityBillingMode === 'direct_token') {
@@ -32,8 +38,16 @@ function utilityRuleLabel(unit: PublicVacantUnit): string {
 }
 
 export function VacantListingsPage() {
-  const { publicListing, workspaces, user, activeWorkspace, closePublicListing } = useKodi()
+  const {
+    publicListing,
+    workspaces,
+    user,
+    activeWorkspace,
+    closePublicListing,
+    unitPhotos,
+  } = useKodi()
   const [listings, setListings] = useState<PublicVacantUnit[]>([])
+  const [photosByUnit, setPhotosByUnit] = useState<Record<string, UnitPhoto[]>>({})
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [selectedUnit, setSelectedUnit] = useState<PublicVacantUnit | null>(null)
@@ -66,6 +80,7 @@ export function VacantListingsPage() {
 
     if (!supabase) {
       applyListings(buildDemoVacantUnits(workspaces))
+      setPhotosByUnit(groupUnitPhotos(unitPhotos))
       setLoading(false)
       return () => {
         active = false
@@ -73,21 +88,32 @@ export function VacantListingsPage() {
     }
 
     void (async () => {
-      const { data, error } = await supabase.rpc('get_public_vacant_units', {
-        p_owner_id: ownerId,
-      })
+      const [unitResult, photoResult] = await Promise.all([
+        supabase.rpc('get_public_vacant_units', { p_owner_id: ownerId }),
+        supabase.rpc('get_public_vacant_unit_photos', { p_owner_id: ownerId }),
+      ])
 
       if (!active) {
         return
       }
 
-      if (error) {
-        setLoadError(error.message)
+      if (unitResult.error) {
+        setLoadError(unitResult.error.message)
         setListings([])
       } else {
         applyListings(
-          ((data ?? []) as PublicVacantUnitRow[]).map(publicVacantUnitFromRow),
+          ((unitResult.data ?? []) as PublicVacantUnitRow[]).map(publicVacantUnitFromRow),
         )
+      }
+
+      if (!photoResult.error) {
+        setPhotosByUnit(
+          groupUnitPhotos(
+            ((photoResult.data ?? []) as UnitPhotoRow[]).map(unitPhotoFromRow),
+          ),
+        )
+      } else {
+        setPhotosByUnit({})
       }
 
       setLoading(false)
@@ -96,7 +122,7 @@ export function VacantListingsPage() {
     return () => {
       active = false
     }
-  }, [deepLinkedUnitId, ownerId, workspaces])
+  }, [deepLinkedUnitId, ownerId, unitPhotos, workspaces])
 
   return (
     <div className="min-h-screen bg-background text-text">
@@ -198,9 +224,25 @@ export function VacantListingsPage() {
                       {unit.unitType} · Floor {unit.floor}
                     </p>
                   </div>
-                  <span className="shrink-0 rounded-full border border-success/30 bg-success-soft px-sm py-xs text-caption text-success">
-                    Vacant
-                  </span>
+                  <div className="flex shrink-0 flex-col items-end gap-xs">
+                    <span className="rounded-full border border-success/30 bg-success-soft px-sm py-xs text-caption text-success">
+                      Vacant
+                    </span>
+                    {(photosByUnit[unit.unitId]?.length ?? 0) > 0 ? (
+                      <span className="rounded-full border border-border bg-background px-sm py-xs text-caption text-text-muted">
+                        {photosByUnit[unit.unitId].length} photos
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="mt-md">
+                  <UnitPhotoGallery
+                    photos={photosByUnit[unit.unitId] ?? []}
+                    unitLabel={unit.unitLabel}
+                    propertyName={unit.propertyName}
+                    onApply={() => setSelectedUnit(unit)}
+                  />
                 </div>
 
                 <div className="mt-md flex items-end justify-between gap-sm">

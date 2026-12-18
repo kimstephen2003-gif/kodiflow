@@ -22,6 +22,7 @@ import { ReceiptPrintModal } from './ReceiptPrintModal'
 import { StatusBadge } from './StatusBadge'
 import { TenancyAgreementModal } from './TenancyAgreementModal'
 import { UnitFormModal } from './UnitFormModal'
+import { UnitPhotosManager } from './UnitPhotosManager'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber } from '../lib/format'
 import type { MeterPhotoProof, Payment, PaymentMethod } from '../types/kodi'
@@ -734,6 +735,18 @@ function InvoiceDrawerContent({ unitId, onClose }: InvoiceDrawerProps) {
                   Move-Out & Deposit
                 </button>
               </div>
+            </div>
+          </section>
+
+          <section aria-labelledby="room-photos">
+            <h3 id="room-photos" className="text-label text-primary">
+              Room photos
+            </h3>
+            <p className="mt-xs text-caption font-normal text-text-muted">
+              Every room photo you add appears on your shared vacant-unit listing page.
+            </p>
+            <div className="pulse-box mt-sm rounded-md border border-border bg-background p-md">
+              <UnitPhotosManager unitId={unit.id} />
             </div>
           </section>
 

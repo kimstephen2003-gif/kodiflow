@@ -4012,7 +4012,7 @@ function CompactUnitStatusCard({
   onOpenLedger,
   onExportPdf,
 }: CompactUnitStatusCardProps) {
-  const { activeProperty } = useKodi()
+  const { activeProperty, getUnitPhotos } = useKodi()
   const directToken = activeProperty.electricityBillingMode === 'direct_token'
 
   return (
@@ -4137,6 +4137,7 @@ function CompactUnitStatusCard({
             {units.length > 0 ? (
               units.map((billing) => {
                 const status = unitStatusMeta(billing)
+                const photoCount = getUnitPhotos(billing.unit.id).length
                 const electricityLine = billing.lineItems.find(
                   (item) => item.type === 'electricity',
                 )
@@ -4163,6 +4164,11 @@ function CompactUnitStatusCard({
                         <span className="block text-caption text-text-muted">
                           {billing.unit.type} · {floorDisplayLabel(billing.unit.floor)}
                         </span>
+                        {billing.unit.status === 'vacant' ? (
+                          <span className="mt-xs inline-flex rounded-full border border-border bg-background px-sm py-0.5 text-caption text-text-muted">
+                            {photoCount > 0 ? `${photoCount} photos` : 'Add photos'}
+                          </span>
+                        ) : null}
                       </button>
                     </td>
                     <td className="px-md py-sm">
@@ -4255,6 +4261,7 @@ export function LandlordDashboard() {
     expenses,
     maintenanceTickets,
     rentalApplications,
+    getUnitPhotos,
     deleteExpense,
     deleteUnit,
     inspectUnitId,
@@ -5706,6 +5713,7 @@ export function LandlordDashboard() {
                     (item) => item.type === 'electricity',
                   )
                   const status = unitStatusMeta(billing)
+                  const photoCount = getUnitPhotos(unit.id).length
 
                   return (
                     <button
@@ -5725,7 +5733,14 @@ export function LandlordDashboard() {
                             {floorDisplayLabel(unit.floor)}
                           </p>
                         </div>
-                        <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                        <div className="flex shrink-0 flex-col items-end gap-xs">
+                          <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                          {unit.status === 'vacant' ? (
+                            <span className="rounded-full border border-border bg-background px-sm py-xs text-caption text-text-muted">
+                              {photoCount > 0 ? `${photoCount} photos` : 'No photos'}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                       <dl className="mt-sm grid grid-cols-2 gap-x-sm gap-y-xs text-caption">
                         <div className="flex min-w-0 items-center justify-between gap-xs">

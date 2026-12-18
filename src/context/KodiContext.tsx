@@ -39,6 +39,14 @@ import {
   type RentalApplicationRow,
 } from '../lib/vacantListings'
 import {
+  UNIT_PHOTO_BUCKET,
+  UNIT_PHOTO_MAX_PER_UNIT,
+  compressUnitPhoto,
+  sortUnitPhotos,
+  unitPhotoFromRow,
+  type UnitPhotoRow,
+} from '../lib/unitPhoto'
+import {
   tenancyAgreementFromRow,
   type TenancyAgreementRow,
 } from '../lib/tenancyAgreement'
@@ -48,6 +56,7 @@ import type {
   AddExpenseInput,
   AddPropertyInput,
   AddUnitInput,
+  AddUnitPhotoInput,
   AuditActionType,
   AuditLogEntry,
   BillingCycleSummary,
@@ -94,10 +103,12 @@ import type {
   TenancyAgreement,
   Unit,
   UnitBilling,
+  UnitPhoto,
   UnitStatus,
   UpdateMaintenanceTicketInput,
   UpdatePropertyInput,
   UpdateUnitInput,
+  UpdateUnitPhotoInput,
   UtilityType,
   VacateSettlementInput,
   VacateSettlementResult,
@@ -192,6 +203,11 @@ export interface KodiContextValue {
     applicationId: string,
     status: RentalApplicationStatus,
   ) => Promise<void>
+  unitPhotos: UnitPhoto[]
+  getUnitPhotos: (unitId: string) => UnitPhoto[]
+  addUnitPhoto: (input: AddUnitPhotoInput) => Promise<UnitPhoto>
+  updateUnitPhoto: (photoId: string, patch: UpdateUnitPhotoInput) => Promise<void>
+  deleteUnitPhoto: (photoId: string) => Promise<void>
   submitMaintenanceTicket: (input: SubmitMaintenanceTicketInput) => MaintenanceTicket
   updateMaintenanceTicket: (ticketId: string, input: UpdateMaintenanceTicketInput) => void
   tenantPortal: TenantPortalRequest | null
@@ -683,6 +699,50 @@ function persistMaintenanceTickets(tickets: MaintenanceTicket[]): void {
 }
 
 const MOVE_OUT_SETTLEMENTS_STORAGE_KEY = 'kodiflow.move-out-settlements.v1'
+const UNIT_PHOTOS_STORAGE_KEY = 'kodiflow.unit-photos.v1'
+
+function readStoredUnitPhotos(): UnitPhoto[] {
+  if (typeof window === 'undefined') {
+    return []
+  }
+
+  try {
+    const raw = window.localStorage.getItem(UNIT_PHOTOS_STORAGE_KEY)
+
+    if (!raw) {
+      return []
+    }
+
+    const parsed: unknown = JSON.parse(raw)
+
+    if (!Array.isArray(parsed)) {
+      return []
+    }
+
+    return parsed.filter(
+      (entry): entry is UnitPhoto =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        typeof (entry as UnitPhoto).id === 'string' &&
+        typeof (entry as UnitPhoto).unitId === 'string' &&
+        typeof (entry as UnitPhoto).publicUrl === 'string',
+    )
+  } catch {
+    return []
+  }
+}
+
+function persistUnitPhotos(photos: UnitPhoto[]): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    window.localStorage.setItem(UNIT_PHOTOS_STORAGE_KEY, JSON.stringify(photos))
+  } catch {
+    // Photos stay in memory when storage is full or unavailable.
+  }
+}
 
 // Demo Mode keeps sent move-out statements and tenant acknowledgments in
 // localStorage so the landlord view and /?tenant=1 stay in sync without
@@ -1514,6 +1574,7 @@ interface CloudSnapshot {
   masterUtilityBills?: MasterUtilityBill[]
   rentalApplications?: RentalApplication[]
   billingRollovers?: BillingRollover[]
+  unitPhotos?: UnitPhoto[]
 }
 
 async function fetchOwnerAccounts(
@@ -1649,6 +1710,8 @@ async function fetchCloudSnapshot(
   let applicationsLoaded = false
   let rolloverRows: BillingRolloverRow[] = []
   let rolloversLoaded = false
+  let photoRows: UnitPhotoRow[] = []
+  let photosLoaded = false
 
   if (propertyIds.length > 0) {
     const [
@@ -1662,6 +1725,7 @@ async function fetchCloudSnapshot(
       masterBillResult,
       applicationResult,
       rolloverResult,
+      unitPhotoResult,
     ] = await Promise.all([
       client.from('units').select('*').in('property_id', propertyIds).order('unit_number'),
       client.from('payments').select('*').in('property_id', propertyIds).order('paid_at'),
@@ -1702,6 +1766,11 @@ async function fetchCloudSnapshot(
         .select('*')
         .eq('user_id', userId)
         .order('ran_at', { ascending: false }),
+      client
+        .from('unit_photos')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true }),
     ])
 
     if (unitsResult.error) {
@@ -1768,6 +1837,11 @@ async function fetchCloudSnapshot(
       rolloverRows = (rolloverResult.data ?? []) as BillingRolloverRow[]
       rolloversLoaded = true
     }
+
+    if (!unitPhotoResult.error) {
+      photoRows = (unitPhotoResult.data ?? []) as UnitPhotoRow[]
+      photosLoaded = true
+    }
   }
 
   return {
@@ -1795,6 +1869,7 @@ async function fetchCloudSnapshot(
     billingRollovers: rolloversLoaded
       ? rolloverRows.map(billingRolloverFromRow)
       : undefined,
+    unitPhotos: photosLoaded ? photoRows.map(unitPhotoFromRow) : undefined,
   }
 }
 
@@ -1885,6 +1960,9 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     () => (supabase ? [] : readStoredMoveOutSettlements()),
   )
   const [masterUtilityBills, setMasterUtilityBills] = useState<MasterUtilityBill[]>([])
+  const [unitPhotos, setUnitPhotos] = useState<UnitPhoto[]>(() =>
+    supabase ? [] : readStoredUnitPhotos(),
+  )
   const [rentalApplications, setRentalApplications] = useState<RentalApplication[]>([])
   const [billingRollovers, setBillingRollovers] = useState<BillingRollover[]>([])
   const [caretakerStaff, setCaretakerStaff] = useState<CaretakerStaff[]>([])
@@ -2148,6 +2226,12 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   }, [moveOutSettlements])
 
   useEffect(() => {
+    if (!supabase) {
+      persistUnitPhotos(unitPhotos)
+    }
+  }, [unitPhotos])
+
+  useEffect(() => {
     persistMaintenanceTickets(maintenanceTickets)
   }, [maintenanceTickets])
 
@@ -2197,6 +2281,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       !supabase && !clearedPortfolioRef.current ? readStoredMoveOutSettlements() : [],
     )
     setMasterUtilityBills([])
+    setUnitPhotos([])
     setRentalApplications([])
     setCaretakerStaff([])
     setAuditLog([])
@@ -2261,8 +2346,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
           setMaintenanceTickets([])
           setTenancyAgreements([])
           setMoveOutSettlements([])
-          setMasterUtilityBills([])
-          setRentalApplications([])
+    setMasterUtilityBills([])
+    setUnitPhotos(
+      !supabase && !clearedPortfolioRef.current ? readStoredUnitPhotos() : [],
+    )
+    setRentalApplications([])
           setBillingRollovers([])
           setCaretakerStaff([])
           setAuditLog([])
@@ -3960,6 +4048,226 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       }
     },
     [rentalApplications, user],
+  )
+
+  const getUnitPhotos = useCallback(
+    (unitId: string) =>
+      sortUnitPhotos(unitPhotos.filter((photo) => photo.unitId === unitId)),
+    [unitPhotos],
+  )
+
+  const addUnitPhoto = useCallback(
+    async (input: AddUnitPhotoInput): Promise<UnitPhoto> => {
+      const unit = findUnit(workspaces, input.unitId)
+
+      if (!unit) {
+        throw new Error('Unit not found.')
+      }
+
+      const current = unitPhotos.filter((photo) => photo.unitId === input.unitId)
+
+      if (current.length >= UNIT_PHOTO_MAX_PER_UNIT) {
+        throw new Error(
+          `Each unit can have at most ${UNIT_PHOTO_MAX_PER_UNIT} room photos.`,
+        )
+      }
+
+      const compressed = await compressUnitPhoto(input.file)
+      const now = new Date().toISOString()
+      const nextSortOrder =
+        current.reduce((max, photo) => Math.max(max, photo.sortOrder), -1) + 1
+      const makeCover = input.isCover === true || current.length === 0
+      let storagePath = ''
+      let publicUrl = compressed.dataUrl
+
+      if (supabase && user) {
+        storagePath = `${user.id}/${unit.id}/${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 8)}.${compressed.extension}`
+        const { error: uploadError } = await supabase.storage
+          .from(UNIT_PHOTO_BUCKET)
+          .upload(storagePath, compressed.blob, {
+            upsert: false,
+            contentType: compressed.mimeType,
+          })
+
+        if (uploadError) {
+          throw new Error(`Photo could not be uploaded: ${uploadError.message}`)
+        }
+
+        const { data: urlData } = supabase.storage
+          .from(UNIT_PHOTO_BUCKET)
+          .getPublicUrl(storagePath)
+        publicUrl = urlData.publicUrl
+      }
+
+      const photo: UnitPhoto = {
+        id: createUuid(),
+        unitId: unit.id,
+        userId: user?.id ?? null,
+        storagePath,
+        publicUrl,
+        roomLabel: input.roomLabel.trim() || 'Living Room',
+        caption: input.caption?.trim() ?? '',
+        sortOrder: nextSortOrder,
+        isCover: makeCover,
+        createdAt: now,
+      }
+      let saved = photo
+
+      if (supabase && user) {
+        if (makeCover) {
+          await supabase
+            .from('unit_photos')
+            .update({ is_cover: false })
+            .eq('unit_id', unit.id)
+        }
+
+        const { data, error } = await supabase
+          .from('unit_photos')
+          .insert({
+            id: photo.id,
+            unit_id: photo.unitId,
+            user_id: user.id,
+            storage_path: photo.storagePath,
+            public_url: photo.publicUrl,
+            room_label: photo.roomLabel,
+            caption: photo.caption || null,
+            sort_order: photo.sortOrder,
+            is_cover: photo.isCover,
+          })
+          .select('*')
+          .maybeSingle()
+
+        if (error) {
+          await supabase.storage.from(UNIT_PHOTO_BUCKET).remove([storagePath])
+          throw new Error(`Photo could not be saved: ${error.message}`)
+        }
+
+        if (data) {
+          saved = unitPhotoFromRow(data as UnitPhotoRow)
+        }
+      }
+
+      setUnitPhotos((current) => [
+        ...current.map((entry) =>
+          saved.isCover && entry.unitId === saved.unitId
+            ? { ...entry, isCover: false }
+            : entry,
+        ),
+        saved,
+      ])
+
+      logAudit({
+        buildingId: findPropertyId(workspaces, unit.id) ?? activeProperty.id,
+        unitId: unit.id,
+        unitCode: unit.unitNumber,
+        actionType: 'unit_update',
+        summary: `Room photo "${saved.roomLabel}" added for Unit ${unit.unitNumber}.`,
+      })
+
+      return saved
+    },
+    [activeProperty.id, logAudit, unitPhotos, user, workspaces],
+  )
+
+  const updateUnitPhoto = useCallback(
+    async (photoId: string, patch: UpdateUnitPhotoInput): Promise<void> => {
+      const existing = unitPhotos.find((photo) => photo.id === photoId)
+
+      if (!existing) {
+        throw new Error('Photo not found.')
+      }
+
+      const next: UnitPhoto = {
+        ...existing,
+        roomLabel:
+          patch.roomLabel !== undefined
+            ? patch.roomLabel.trim() || existing.roomLabel
+            : existing.roomLabel,
+        caption:
+          patch.caption !== undefined ? patch.caption.trim() : existing.caption,
+        sortOrder:
+          patch.sortOrder !== undefined ? patch.sortOrder : existing.sortOrder,
+        isCover: patch.isCover !== undefined ? patch.isCover : existing.isCover,
+      }
+      const previous = unitPhotos
+
+      setUnitPhotos((current) =>
+        current.map((photo) => {
+          if (photo.id === photoId) {
+            return next
+          }
+
+          if (next.isCover && photo.unitId === next.unitId) {
+            return { ...photo, isCover: false }
+          }
+
+          return photo
+        }),
+      )
+
+      if (supabase && user) {
+        if (next.isCover) {
+          const { error: clearError } = await supabase
+            .from('unit_photos')
+            .update({ is_cover: false })
+            .eq('unit_id', next.unitId)
+            .neq('id', photoId)
+
+          if (clearError) {
+            setUnitPhotos(previous)
+            throw new Error(`Cover photo could not be updated: ${clearError.message}`)
+          }
+        }
+
+        const { error } = await supabase
+          .from('unit_photos')
+          .update({
+            room_label: next.roomLabel,
+            caption: next.caption || null,
+            sort_order: next.sortOrder,
+            is_cover: next.isCover,
+          })
+          .eq('id', photoId)
+
+        if (error) {
+          setUnitPhotos(previous)
+          throw new Error(`Photo could not be updated: ${error.message}`)
+        }
+      }
+    },
+    [unitPhotos, user],
+  )
+
+  const deleteUnitPhoto = useCallback(
+    async (photoId: string): Promise<void> => {
+      const existing = unitPhotos.find((photo) => photo.id === photoId)
+
+      if (!existing) {
+        return
+      }
+
+      const previous = unitPhotos
+      setUnitPhotos((current) => current.filter((photo) => photo.id !== photoId))
+
+      if (supabase && user) {
+        if (existing.storagePath) {
+          await supabase.storage.from(UNIT_PHOTO_BUCKET).remove([existing.storagePath])
+        }
+
+        const { error } = await supabase
+          .from('unit_photos')
+          .delete()
+          .eq('id', photoId)
+
+        if (error) {
+          setUnitPhotos(previous)
+          throw new Error(`Photo could not be deleted: ${error.message}`)
+        }
+      }
+    },
+    [unitPhotos, user],
   )
 
   const openReceipt = useCallback((paymentId: string) => {
@@ -6256,6 +6564,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setTenancyAgreements([])
     setMoveOutSettlements([])
     setMasterUtilityBills([])
+    setUnitPhotos([])
     setRentalApplications([])
     setBillingRollovers([])
     setOpeningArrears({})
@@ -6306,6 +6615,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       setTenancyAgreements([])
       setMoveOutSettlements([])
       setMasterUtilityBills([])
+      setUnitPhotos([])
       setRentalApplications([])
       setBillingRollovers([])
       setCaretakerStaff([])
@@ -6344,6 +6654,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         masterBillResult,
         applicationResult,
         rolloverResult,
+        unitPhotoResult,
       ] = await Promise.all([
         client.from('units').delete().in('property_id', propertyIds),
         client.from('payments').delete().in('property_id', propertyIds),
@@ -6354,6 +6665,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         client.from('master_utility_bills').delete().eq('user_id', userId),
         client.from('rental_applications').delete().eq('user_id', userId),
         client.from('billing_rollovers').delete().eq('user_id', userId),
+        client.from('unit_photos').delete().eq('user_id', userId),
       ])
       const caretakerResult = await deleteCaretakerStaffForBuildings(
         client,
@@ -6371,6 +6683,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
         missingTableError(masterBillResult.error) ??
         missingTableError(applicationResult.error) ??
         missingTableError(rolloverResult.error) ??
+        missingTableError(unitPhotoResult.error) ??
         missingTableError(auditResult.error)
 
       if (cleanupError) {
@@ -6408,6 +6721,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     setTenancyAgreements([])
     setMoveOutSettlements([])
     setMasterUtilityBills([])
+    setUnitPhotos([])
     setRentalApplications([])
     setBillingRollovers([])
     setCaretakerStaff([])
@@ -6475,6 +6789,11 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     rentalApplications,
     submitRentalApplication,
     updateRentalApplicationStatus,
+    unitPhotos,
+    getUnitPhotos,
+    addUnitPhoto,
+    updateUnitPhoto,
+    deleteUnitPhoto,
     submitMaintenanceTicket,
     updateMaintenanceTicket,
     tenantPortal,

@@ -17,7 +17,7 @@ export function VacantListingShareModal({ onClose }: VacantListingShareModalProp
   const shareUrl = `${window.location.origin}/?listings=1${user?.id ? `&owner=${user.id}` : ''}`
   const shareMessage = [
     `Hello! ${vacantUnits.length > 0 ? `We have ${vacantUnits.length} vacant ${vacantUnits.length === 1 ? 'unit' : 'units'} at ${activeWorkspace.name || activeProperty.name}.` : `Check our vacant units at ${activeWorkspace.name || activeProperty.name}.`}`,
-    'View the available units and apply here:',
+    'View our available houses, room photos, rent details, and apply online:',
     shareUrl,
   ].join('\n')
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(shareMessage)}`
