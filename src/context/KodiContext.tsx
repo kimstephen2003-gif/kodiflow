@@ -142,6 +142,13 @@ import type {
 
 export type AuthMode = 'signin' | 'signup'
 
+export interface AccountStatus {
+  plan: string
+  status: string
+  maxUnits: number | null
+  planExpiresAt: string | null
+}
+
 export interface TenantPortalRequest {
   unitId?: string
   phone?: string
@@ -302,6 +309,7 @@ export interface KodiContextValue {
   resetWorkspaceData: () => Promise<void>
   session: Session | null
   user: User | null
+  accountStatus: AccountStatus | null
   isAuthModalOpen: boolean
   authMode: AuthMode
   isSyncing: boolean
@@ -2204,10 +2212,12 @@ export function KodiProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [user, setUser] = useState<User | null>(null)
   const [authResolved, setAuthResolved] = useState(!supabase)
+  const [accountStatus, setAccountStatus] = useState<AccountStatus | null>(null)
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
   const [authMode, setAuthMode] = useState<AuthMode>('signin')
   const [isSyncing, setIsSyncing] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
+  const accountStatusUserIdRef = useRef<string | null>(null)
   const signedInUserIdRef = useRef<string | null>(null)
   const hydratedUserIdRef = useRef<string | null>(null)
   const hydratedUserRef = useRef<User | null>(null)
@@ -2577,6 +2587,61 @@ export function KodiProvider({ children }: { children: ReactNode }) {
       data.subscription.unsubscribe()
     }
   }, [])
+
+  // Landlord plan/status comes from the platform admin migration. The RPC is
+  // called once per authenticated user id; a missing migration fails silently
+  // and keeps the account treated as active.
+  useEffect(() => {
+    const currentUserId = user?.id ?? null
+
+    if (!supabase || !currentUserId) {
+      accountStatusUserIdRef.current = null
+      setAccountStatus(null)
+      return
+    }
+
+    if (accountStatusUserIdRef.current === currentUserId) {
+      return
+    }
+
+    accountStatusUserIdRef.current = currentUserId
+    const client = supabase
+    let active = true
+
+    void (async () => {
+      try {
+        const { data, error } = await client.rpc('get_my_account_status')
+
+        if (!active || error || !data) {
+          return
+        }
+
+        const row = (Array.isArray(data) ? data[0] : data) as {
+          plan?: string | null
+          status?: string | null
+          max_units?: number | null
+          plan_expires_at?: string | null
+        } | null
+
+        if (!row) {
+          return
+        }
+
+        setAccountStatus({
+          plan: row.plan ?? 'free',
+          status: row.status ?? 'active',
+          maxUnits: row.max_units ?? null,
+          planExpiresAt: row.plan_expires_at ?? null,
+        })
+      } catch {
+        // Migration not deployed yet: keep the account active.
+      }
+    })()
+
+    return () => {
+      active = false
+    }
+  }, [user])
 
   const resetToDemoData = useCallback(() => {
     liveUnitIdsRef.current = new Set()
@@ -7787,6 +7852,7 @@ export function KodiProvider({ children }: { children: ReactNode }) {
     resetWorkspaceData,
     session,
     user,
+    accountStatus,
     isAuthModalOpen,
     authMode,
     isSyncing,

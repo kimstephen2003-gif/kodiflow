@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { AlertTriangle, Loader2, X } from 'lucide-react'
 import { AuthModal } from './components/AuthModal'
+import { AccountStatusBanner } from './components/AccountStatusBanner'
+import { AdminConsole } from './components/AdminDashboard'
 import { Footer } from './components/Footer'
 import { LandingPage } from './components/LandingPage'
 import { LegalPage } from './components/LegalPage'
@@ -157,6 +159,7 @@ function App() {
         ? 'terms'
         : null
   const forceHome = params.get('home') === '1' || params.get('welcome') === '1'
+  const adminConsole = params.get('admin') === '1'
   const portalRoute = Boolean(tenantPortal || publicListing)
   const authPending =
     !authResolved && !portalRoute && !forceHome && !caretakerLocked && !legalView
@@ -266,12 +269,14 @@ function App() {
           ? 'Terms of Service | KodiFlow'
           : tenantPortal
             ? 'Tenant Portal | KodiFlow'
-            : showLanding
-              ? 'KodiFlow | Rental & Property Management'
-              : effectivePage === 'showcase'
-                ? 'KodiFlow | Apartment & Hostel Management'
-                : `${ownerDisplayName} | KodiFlow`
-  }, [effectivePage, legalView, ownerDisplayName, showLanding, tenantPortal])
+            : adminConsole
+              ? 'Platform Admin | KodiFlow'
+              : showLanding
+                ? 'KodiFlow | Rental & Property Management'
+                : effectivePage === 'showcase'
+                  ? 'KodiFlow | Apartment & Hostel Management'
+                  : `${ownerDisplayName} | KodiFlow`
+  }, [adminConsole, effectivePage, legalView, ownerDisplayName, showLanding, tenantPortal])
 
   const oauthBanner = oauthError ? (
     <div className="mx-auto flex w-full max-w-page items-start justify-between gap-sm px-md pt-md lg:px-lg">
@@ -339,6 +344,17 @@ function App() {
     )
   }
 
+  // The platform admin console is a standalone route: it bypasses the landing
+  // page, Demo Mode, the mobile bottom nav and the landlord workspace shell.
+  // Auth and admin access are resolved inside AdminConsole.
+  if (adminConsole) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <AdminConsole />
+      </MotionConfig>
+    )
+  }
+
   if (authPending || bootRedirectPending) {
     return <AppLoading />
   }
@@ -366,6 +382,7 @@ function App() {
           }`}
         >
           {oauthBanner}
+          <AccountStatusBanner />
           <Navbar hideOnDesktop={desktopWorkspaceShell} />
 
           <main className="flex-1">

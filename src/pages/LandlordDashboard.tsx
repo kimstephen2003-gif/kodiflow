@@ -48,6 +48,7 @@ import {
   Settings,
   Share2,
   ShieldAlert,
+  ShieldCheck,
   TrendingUp,
   UserRound,
   Users,
@@ -87,6 +88,7 @@ import { RentalApplicationsModal } from '../components/RentalApplicationsModal'
 import { VacantListingShareModal } from '../components/VacantListingShareModal'
 import { useKodi } from '../context/KodiContext'
 import { formatDate, formatKes, formatNumber, getInitials } from '../lib/format'
+import { supabase } from '../lib/supabase'
 import { normalizeKenyanPhone, sanitizeAmountInput } from '../lib/validation'
 import { MAINTENANCE_CATEGORY_LABELS } from '../types/kodi'
 import type {
@@ -4327,11 +4329,13 @@ export function LandlordDashboard() {
   const [billingCycleOpen, setBillingCycleOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [statementPrintOpen, setStatementPrintOpen] = useState(false)
+  const [isPlatformAdmin, setIsPlatformAdmin] = useState(false)
   const actionsMenuRef = useRef<HTMLDivElement>(null)
   const workspaceMenuRef = useRef<HTMLDivElement>(null)
   const unitsSectionRef = useRef<HTMLElement>(null)
   const desktopUnitsRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
+  const platformAdminUserIdRef = useRef<string | null>(null)
 
   const closeStatementPrint = useCallback(() => setStatementPrintOpen(false), [])
 
@@ -4397,6 +4401,45 @@ export function LandlordDashboard() {
       document.removeEventListener('keydown', handleKeyDown)
     }
   }, [actionsOpen])
+
+  // Platform admin access is checked once per authenticated user id. A missing
+  // migration fails silently to false, so regular landlords never see the link.
+  useEffect(() => {
+    if (!supabase || !user) {
+      platformAdminUserIdRef.current = null
+      setIsPlatformAdmin(false)
+      return
+    }
+
+    if (platformAdminUserIdRef.current === user.id) {
+      return
+    }
+
+    platformAdminUserIdRef.current = user.id
+    const client = supabase
+    const currentUserId = user.id
+    let active = true
+
+    void (async () => {
+      try {
+        const { data, error } = await client.rpc('is_platform_admin')
+
+        if (!active || platformAdminUserIdRef.current !== currentUserId) {
+          return
+        }
+
+        setIsPlatformAdmin(!error && data === true)
+      } catch {
+        if (active) {
+          setIsPlatformAdmin(false)
+        }
+      }
+    })()
+
+    return () => {
+      active = false
+    }
+  }, [user])
 
   const drawerUnitId = selectedUnitId ?? inspectUnitId
 
@@ -5522,6 +5565,36 @@ export function LandlordDashboard() {
               />
             </div>
           </section>
+
+          {isPlatformAdmin ? (
+            <section
+              aria-label="Platform admin console"
+              className="rounded-lg border border-royal/30 bg-surface p-md shadow-card"
+            >
+              <div className="flex flex-col gap-sm sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 items-center gap-sm">
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-royal/10 text-royal">
+                    <ShieldCheck className="size-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-label font-semibold text-text">
+                      Platform administrator access
+                    </p>
+                    <p className="text-caption text-text-muted">
+                      Manage landlord plans, account status and the audit trail.
+                    </p>
+                  </div>
+                </div>
+                <a
+                  href="/?admin=1"
+                  className="focus-ring inline-flex shrink-0 items-center justify-center gap-xs whitespace-nowrap rounded-md bg-royal px-sm py-xs text-label font-semibold text-primary-contrast hover:bg-royal-deep"
+                >
+                  Platform Admin Console
+                  <ArrowUpRight className="size-4" aria-hidden="true" />
+                </a>
+              </div>
+            </section>
+          ) : null}
 
           <DataBackupCard />
 
